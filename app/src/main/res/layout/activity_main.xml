@@ -1057,7 +1057,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Launcher / Home"
                 android:src="@android:drawable/ic_menu_myplaces"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnSwap"
@@ -1067,7 +1067,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Swap Screens"
                 android:src="@android:drawable/ic_menu_sort_by_size"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnLaunchBottom"
@@ -1077,7 +1077,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Launch on Bottom"
                 android:src="@android:drawable/ic_menu_add"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnCloseBottom"
@@ -1087,7 +1087,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Bottom Home / Close Bottom App"
                 android:src="@android:drawable/ic_delete"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <TextView
                 android:id="@+id/btnToggleLeftStick"
@@ -1217,7 +1217,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Settings"
                 android:src="@android:drawable/ic_menu_preferences"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnToggleTouch"
@@ -1226,7 +1226,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Toggle Touch Controls"
                 android:src="@android:drawable/ic_menu_view"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnExit"
@@ -1236,7 +1236,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Stop / Exit"
                 android:src="@android:drawable/ic_menu_close_clear_cancel"
-                android:tint="#EF4444" />
+                app:tint="#EF4444" />
         </LinearLayout>
 
         <!-- Right Virtual Gamepad -->

@@ -310,16 +310,18 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         return null
     }
 
-    override fun swapSurfaces(topSurface: Surface, bottomSurface: Surface) = synchronized(displayLock) {
-        try {
-            // Detach both first because a Surface can only have one active BufferQueue producer
-            topDisplay?.surface = null
-            bottomDisplay?.surface = null
-            topDisplay?.surface = topSurface
-            bottomDisplay?.surface = bottomSurface
-            log("Swapped virtual display surfaces cleanly")
-        } catch (e: Throwable) {
-            log("Failed to swap surfaces", e)
+    override fun swapSurfaces(topSurface: Surface, bottomSurface: Surface) {
+        synchronized(displayLock) {
+            try {
+                // Detach both first because a Surface can only have one active BufferQueue producer
+                topDisplay?.surface = null
+                bottomDisplay?.surface = null
+                topDisplay?.surface = topSurface
+                bottomDisplay?.surface = bottomSurface
+                log("Swapped virtual display surfaces cleanly")
+            } catch (e: Throwable) {
+                log("Failed to swap surfaces", e)
+            }
         }
     }
 
@@ -707,7 +709,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     private fun runAmCommand(command: List<String>, label: String): Boolean {
-        var process: Process? = null
+        var process: java.lang.Process? = null
         return try {
             val proc = ProcessBuilder(command)
                 .redirectErrorStream(true)
@@ -810,27 +812,29 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
-    override fun releaseDisplays() = synchronized(displayLock) {
-        invalidateFocusCache()
-        synchronized(uinputStateLock) {
-            lastUinputLx = 0f
-            lastUinputLy = 0f
-            lastUinputRx = 0f
-            lastUinputRy = 0f
-        }
-        uinputGamepad.stop()
-        try {
-            topDisplay?.release()
-        } catch (_: Throwable) {
-        } finally {
-            topDisplay = null
-        }
+    override fun releaseDisplays() {
+        synchronized(displayLock) {
+            invalidateFocusCache()
+            synchronized(uinputStateLock) {
+                lastUinputLx = 0f
+                lastUinputLy = 0f
+                lastUinputRx = 0f
+                lastUinputRy = 0f
+            }
+            uinputGamepad.stop()
+            try {
+                topDisplay?.release()
+            } catch (_: Throwable) {
+            } finally {
+                topDisplay = null
+            }
 
-        try {
-            bottomDisplay?.release()
-        } catch (_: Throwable) {
-        } finally {
-            bottomDisplay = null
+            try {
+                bottomDisplay?.release()
+            } catch (_: Throwable) {
+            } finally {
+                bottomDisplay = null
+            }
         }
     }
 
