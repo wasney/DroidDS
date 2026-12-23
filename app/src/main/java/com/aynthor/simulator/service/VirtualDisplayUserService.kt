@@ -39,13 +39,25 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
         private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
         private val ACTIVITY_NAME_REGEX = Regex("^[A-Za-z0-9_.\$]+$")
+
+        internal fun isValidPackageName(packageName: String): Boolean =
+            packageName.isNotEmpty() && !packageName.startsWith("-") && PACKAGE_NAME_REGEX.matches(packageName)
+
+        internal fun isValidActivityName(activityName: String): Boolean =
+            activityName.isNotEmpty() && !activityName.startsWith("-") && ACTIVITY_NAME_REGEX.matches(activityName)
     }
 
     private val logLock = Any()
+    private val displayLock = Any()
+    private val reclaimLock = Any()
+    private val perfLock = Any()
+    private val uinputStateLock = Any()
     private val logLines = ArrayDeque<String>(MAX_LOG_LINES)
     @Volatile private var perfPathsResolved = false
     private var cachedCpuFreqFiles: List<java.io.File> = emptyList()
     private var cachedCpuTempFile: java.io.File? = null
+    private var cachedGpuFreqFile: java.io.File? = null
+    private var cachedGpuBusyFile: java.io.File? = null
 
     private fun log(msg: String, tr: Throwable? = null) {
         val ts = LocalTime.now().format(TIME_FORMATTER)
@@ -93,7 +105,9 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     private var topDisplay: VirtualDisplay? = null
+    private var bottomDisplay: VirtualDisplay? = null
     private val uinputGamepad = UinputGamepad { msg -> log(msg) }
+    @Volatile private var kernelGamepadEnabled = true
     private var lastUinputLx = 0f
     private var lastUinputLy = 0f
     private var lastUinputRx = 0f
@@ -101,10 +115,10 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     @Volatile private var cachedFocusDisplayId = -1
     @Volatile private var cachedFocusTaskId = -1
     private val focusExecutor = Executors.newSingleThreadExecutor()
-    private val injectExecutor = Executors.newFixedThreadPool(4)
+    private val injectExecutor = Executors.newSingleThreadExecutor()
     private var lastFocusTimeMs = 0L
-    private var lastStickLogTime = 0L
-    private var bottomDisplay: VirtualDisplay? = null
+    private var deathToken: IBinder? = null
+    private var deathRecipient: IBinder.DeathRecipient? = null
 
     private val displayManager: DisplayManager by lazy {
         // Prefer creating DisplayManager bound to shellContext via createPackageContext if possible,
@@ -189,7 +203,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         bottomW: Int,
         bottomH: Int,
         bottomDpi: Int
-    ): IntArray {
+    ): IntArray = synchronized(displayLock) {
         releaseDisplays()
         log("createDisplays called: top=${topW}x${topH}, bottom=${bottomW}x${bottomH}")
 
@@ -246,7 +260,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         val topId = topDisplay?.display?.displayId ?: -1
         val bottomId = bottomDisplay?.display?.displayId ?: -1
         log("createDisplays result: topId=$topId, bottomId=$bottomId")
-        return intArrayOf(topId, bottomId)
+        intArrayOf(topId, bottomId)
     }
 
     private fun createVirtualDisplayWithFallback(
@@ -296,7 +310,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         return null
     }
 
-    override fun swapSurfaces(topSurface: Surface, bottomSurface: Surface) {
+    override fun swapSurfaces(topSurface: Surface, bottomSurface: Surface) = synchronized(displayLock) {
         try {
             // Detach both first because a Surface can only have one active BufferQueue producer
             topDisplay?.surface = null
@@ -325,9 +339,9 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         focusExecutor.execute {
             val t0 = android.os.SystemClock.uptimeMillis()
             val atm = activityTaskManager
-            if (atm != null) {
+            val focusMethod = setFocusedRootTaskMethod
+            if (atm != null && focusMethod != null) {
                 try {
-                    val focusMethod = atm.javaClass.getMethod("setFocusedRootTask", Int::class.javaPrimitiveType)
                     if (!forceRefresh && cachedFocusDisplayId == realDisplayId && cachedFocusTaskId > 0) {
                         try {
                             focusMethod.invoke(atm, cachedFocusTaskId)
@@ -456,8 +470,8 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
 
     private fun ensureFocusedCached(displayId: Int) {
         val atm = activityTaskManager ?: return
+        val focusMethod = setFocusedRootTaskMethod ?: return
         try {
-            val focusMethod = atm.javaClass.getMethod("setFocusedRootTask", Int::class.javaPrimitiveType)
             if (cachedFocusDisplayId == displayId && cachedFocusTaskId > 0) {
                 focusMethod.invoke(atm, cachedFocusTaskId)
                 return
@@ -475,6 +489,11 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
+    override fun setKernelGamepadEnabled(enabled: Boolean) {
+        kernelGamepadEnabled = enabled
+        log("setKernelGamepadEnabled($enabled)")
+    }
+
     override fun injectKeyEvent(
         displayId: Int,
         action: Int,
@@ -486,7 +505,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         source: Int
     ) {
         if (displayId <= 0) return
-        val useKernelUinput = (metaState and 0x10000000) != 0
+        val useKernelUinput = kernelGamepadEnabled && (metaState and 0x10000000) != 0
         val cleanMeta = metaState and 0x10000000.inv()
 
         // Fast Kernel Gamepad path (uinput): 0.02ms kernel write, completely bypasses
@@ -540,11 +559,26 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     override fun registerClientDeathToken(token: IBinder?) {
+        val prevToken = deathToken
+        val prevRecipient = deathRecipient
+        if (prevToken != null && prevRecipient != null) {
+            try { prevToken.unlinkToDeath(prevRecipient, 0) } catch (_: Throwable) {}
+        }
+        deathToken = null
+        deathRecipient = null
+        if (token == null) return
+
+        val recipient = IBinder.DeathRecipient {
+            log("Client app died; tearing down displays and uinput")
+            destroy()
+        }
         try {
-            token?.linkToDeath({
-                log("Client app died; tearing down displays and UHID")
-                destroy()
-            }, 0)
+            token.linkToDeath(recipient, 0)
+            deathToken = token
+            deathRecipient = recipient
+        } catch (e: android.os.DeadObjectException) {
+            log("Client token already dead; tearing down displays and uinput", e)
+            destroy()
         } catch (e: Throwable) {
             log("linkToDeath failed", e)
         }
@@ -564,26 +598,32 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         axisHatY: Float
     ) {
         if (displayId <= 0) return
-        val stickChanged = axisX != lastUinputLx || axisY != lastUinputLy ||
-            axisZ != lastUinputRx || axisRz != lastUinputRy
-        if (stickChanged) {
-            val wasZero = lastUinputLx == 0f && lastUinputLy == 0f && lastUinputRx == 0f && lastUinputRy == 0f
-            lastUinputLx = axisX
-            lastUinputLy = axisY
-            lastUinputRx = axisZ
-            lastUinputRy = axisRz
-            val isZero = axisX == 0f && axisY == 0f && axisZ == 0f && axisRz == 0f
-            if (uinputGamepad.isActive) {
-                if (wasZero && !isZero) {
-                    val nowMs = System.currentTimeMillis()
-                    if (nowMs - lastFocusTimeMs >= 120L) {
-                        lastFocusTimeMs = nowMs
-                        focusDisplay(displayId)
-                    }
-                }
-                if (uinputGamepad.sendAxes(axisX, axisY, axisZ, axisRz)) {
+        if (kernelGamepadEnabled && uinputGamepad.isActive) {
+            val shouldFocus: Boolean
+            val stickChanged: Boolean
+            synchronized(uinputStateLock) {
+                stickChanged = axisX != lastUinputLx || axisY != lastUinputLy ||
+                    axisZ != lastUinputRx || axisRz != lastUinputRy
+                if (!stickChanged) {
                     return
                 }
+                val wasZero = lastUinputLx == 0f && lastUinputLy == 0f && lastUinputRx == 0f && lastUinputRy == 0f
+                lastUinputLx = axisX
+                lastUinputLy = axisY
+                lastUinputRx = axisZ
+                lastUinputRy = axisRz
+                val isZero = axisX == 0f && axisY == 0f && axisZ == 0f && axisRz == 0f
+                val nowMs = System.currentTimeMillis()
+                shouldFocus = wasZero && !isZero && (nowMs - lastFocusTimeMs >= 120L)
+                if (shouldFocus) {
+                    lastFocusTimeMs = nowMs
+                }
+            }
+            if (shouldFocus) {
+                focusDisplay(displayId)
+            }
+            if (uinputGamepad.sendAxes(axisX, axisY, axisZ, axisRz)) {
+                return
             }
         }
         var event: MotionEvent? = null
@@ -644,7 +684,6 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
-    @Synchronized
     private fun injectEvent(event: InputEvent, displayId: Int): Boolean? {
         return try {
             val t0 = android.os.SystemClock.uptimeMillis()
@@ -667,45 +706,96 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
+    private fun runAmCommand(command: List<String>, label: String): Boolean {
+        var process: Process? = null
+        return try {
+            val proc = ProcessBuilder(command)
+                .redirectErrorStream(true)
+                .start()
+            process = proc
+            try { proc.outputStream.close() } catch (_: Throwable) {}
+
+            val outputBuilder = StringBuilder()
+            val drainer = Thread({
+                try {
+                    proc.inputStream.bufferedReader().use { reader ->
+                        val buf = CharArray(1024)
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n <= 0) break
+                            synchronized(outputBuilder) {
+                                if (outputBuilder.length < 2048) {
+                                    val remain = 2048 - outputBuilder.length
+                                    outputBuilder.append(buf, 0, minOf(n, remain))
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }, "am-output-drain").apply {
+                isDaemon = true
+                start()
+            }
+
+            val finished = proc.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                try { proc.inputStream.close() } catch (_: Throwable) {}
+                drainer.join(200L)
+                log("$label timed out after ${AM_TIMEOUT_SECONDS}s")
+                return false
+            }
+            drainer.join(250L)
+            val exitCode = proc.exitValue()
+            val output = synchronized(outputBuilder) { outputBuilder.toString().trim() }
+            if (exitCode != 0 && output.isNotEmpty()) {
+                log("$label -> exitCode=$exitCode ($output)")
+            } else {
+                log("$label -> exitCode=$exitCode")
+            }
+            exitCode == 0
+        } catch (e: Throwable) {
+            log("$label failed", e)
+            false
+        } finally {
+            process?.let { proc ->
+                try { proc.inputStream.close() } catch (_: Throwable) {}
+                try { proc.errorStream.close() } catch (_: Throwable) {}
+                try { proc.outputStream.close() } catch (_: Throwable) {}
+            }
+        }
+    }
+
     override fun launchAppOnDisplay(
         packageName: String,
         activityName: String,
         displayId: Int
     ): Boolean {
         if (displayId <= 0 ||
-            packageName.startsWith("-") || activityName.startsWith("-") ||
-            !PACKAGE_NAME_REGEX.matches(packageName) ||
-            !ACTIVITY_NAME_REGEX.matches(activityName)
+            !isValidPackageName(packageName) ||
+            !isValidActivityName(activityName)
         ) {
             log("launchAppOnDisplay rejected invalid args: pkg=$packageName, act=$activityName, disp=$displayId")
             return false
         }
-        return try {
-            val component = "$packageName/$activityName"
-            val process = ProcessBuilder(
+        val component = "$packageName/$activityName"
+        val ok = runAmCommand(
+            listOf(
                 "am", "start",
                 "--display", displayId.toString(),
                 "-n", component,
                 "--activity-single-top",
                 "--activity-reorder-to-front"
-            ).redirectErrorStream(true).start()
-            val finished = process.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                log("am start timed out after ${AM_TIMEOUT_SECONDS}s: $component")
-                return false
-            }
-            val exitCode = process.exitValue()
+            ),
+            "am start --display $displayId -n $component"
+        )
+        if (ok) {
             invalidateFocusCache()
-            log("am start --display $displayId -n $component -> exitCode=$exitCode")
-            exitCode == 0
-        } catch (e: Throwable) {
-            log("am start --display failed", e)
-            false
         }
+        return ok
     }
 
-    override fun resizeBottomDisplay(width: Int, height: Int, dpi: Int): Boolean {
+    override fun resizeBottomDisplay(width: Int, height: Int, dpi: Int): Boolean = synchronized(displayLock) {
         val display = bottomDisplay ?: return false
         return try {
             val safeW = width.coerceIn(640, 2560)
@@ -720,12 +810,14 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
-    override fun releaseDisplays() {
+    override fun releaseDisplays() = synchronized(displayLock) {
         invalidateFocusCache()
-        lastUinputLx = 0f
-        lastUinputLy = 0f
-        lastUinputRx = 0f
-        lastUinputRy = 0f
+        synchronized(uinputStateLock) {
+            lastUinputLx = 0f
+            lastUinputLy = 0f
+            lastUinputRx = 0f
+            lastUinputRy = 0f
+        }
         uinputGamepad.stop()
         try {
             topDisplay?.release()
@@ -742,7 +834,6 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
-
     private val activityTaskManager: Any? by lazy {
         try {
             val atmClass = Class.forName("android.app.ActivityTaskManager")
@@ -753,10 +844,68 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         }
     }
 
+    private val setFocusedRootTaskMethod: Method? by lazy {
+        try {
+            activityTaskManager?.javaClass?.getMethod("setFocusedRootTask", Int::class.javaPrimitiveType)
+        } catch (e: Throwable) {
+            log("Failed to reflect setFocusedRootTask", e)
+            null
+        }
+    }
+
+    private val getAllRootTaskInfosMethod: Method? by lazy {
+        try {
+            activityTaskManager?.javaClass?.getMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType)
+        } catch (e: Throwable) {
+            log("Failed to reflect getAllRootTaskInfosOnDisplay", e)
+            null
+        }
+    }
+
+    private val moveRootTaskToDisplayMethod: Method? by lazy {
+        try {
+            activityTaskManager?.javaClass?.getMethod(
+                "moveRootTaskToDisplay",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+        } catch (e: Throwable) {
+            log("Failed to reflect moveRootTaskToDisplay", e)
+            null
+        }
+    }
+
+    private val removeTaskMethod: Method? by lazy {
+        try {
+            activityTaskManager?.javaClass?.getMethod("removeTask", Int::class.javaPrimitiveType)
+        } catch (e: Throwable) {
+            log("Failed to reflect removeTask", e)
+            null
+        }
+    }
+
+    private val taskInfoFieldsLock = Any()
+    @Volatile private var cachedTaskInfoClass: Class<*>? = null
+    private var cachedTaskIdField: java.lang.reflect.Field? = null
+    private var cachedTopActivityField: java.lang.reflect.Field? = null
+    private var cachedBaseActivityField: java.lang.reflect.Field? = null
+
+    private fun ensureTaskInfoFields(taskInfo: Any) {
+        val cls = taskInfo.javaClass
+        if (cachedTaskInfoClass === cls) return
+        synchronized(taskInfoFieldsLock) {
+            if (cachedTaskInfoClass === cls) return
+            cachedTaskIdField = try { cls.getField("taskId") } catch (_: Throwable) { null }
+            cachedTopActivityField = try { cls.getField("topActivity") } catch (_: Throwable) { null }
+            cachedBaseActivityField = try { cls.getField("baseActivity") } catch (_: Throwable) { null }
+            cachedTaskInfoClass = cls
+        }
+    }
+
     private fun getTasksOnDisplay(displayId: Int): List<Any> {
         val atm = activityTaskManager ?: return emptyList()
+        val method = getAllRootTaskInfosMethod ?: return emptyList()
         return try {
-            val method = atm.javaClass.getMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType)
             @Suppress("UNCHECKED_CAST")
             (method.invoke(atm, displayId) as? List<Any>) ?: emptyList()
         } catch (e: Throwable) {
@@ -766,17 +915,19 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     private fun extractTaskId(taskInfo: Any): Int {
+        ensureTaskInfoFields(taskInfo)
         return try {
-            taskInfo.javaClass.getField("taskId").getInt(taskInfo)
+            cachedTaskIdField?.getInt(taskInfo) ?: -1
         } catch (_: Throwable) {
             -1
         }
     }
 
     private fun extractPackageName(taskInfo: Any): String? {
+        ensureTaskInfoFields(taskInfo)
         return try {
-            val topAct = taskInfo.javaClass.getField("topActivity").get(taskInfo) as? android.content.ComponentName
-            val baseAct = taskInfo.javaClass.getField("baseActivity").get(taskInfo) as? android.content.ComponentName
+            val topAct = cachedTopActivityField?.get(taskInfo) as? android.content.ComponentName
+            val baseAct = cachedBaseActivityField?.get(taskInfo) as? android.content.ComponentName
             topAct?.packageName ?: baseAct?.packageName
         } catch (_: Throwable) {
             null
@@ -784,9 +935,10 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     private fun extractComponentName(taskInfo: Any): String? {
+        ensureTaskInfoFields(taskInfo)
         return try {
-            val topAct = taskInfo.javaClass.getField("topActivity").get(taskInfo) as? android.content.ComponentName
-            val baseAct = taskInfo.javaClass.getField("baseActivity").get(taskInfo) as? android.content.ComponentName
+            val topAct = cachedTopActivityField?.get(taskInfo) as? android.content.ComponentName
+            val baseAct = cachedBaseActivityField?.get(taskInfo) as? android.content.ComponentName
             (topAct ?: baseAct)?.flattenToShortString()
         } catch (_: Throwable) {
             null
@@ -804,28 +956,26 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         hostPackageName: String
     ): Int {
         if (primaryDisplayId <= 0 ||
-            !PACKAGE_NAME_REGEX.matches(packageName) ||
+            !isValidPackageName(packageName) ||
             packageName == hostPackageName
         ) {
             return 0
         }
         val now = android.os.SystemClock.uptimeMillis()
-        if (now < reclaimCooldownUntilMs) {
-            return 0
+        synchronized(reclaimLock) {
+            if (now < reclaimCooldownUntilMs) {
+                return 0
+            }
         }
         val atm = activityTaskManager ?: return 0
+        val moveMethod = moveRootTaskToDisplayMethod ?: return 0
         return try {
             val display0Tasks = getTasksOnDisplay(0)
             if (display0Tasks.isEmpty()) return 0
 
             val primaryTasks = getTasksOnDisplay(primaryDisplayId)
-            val alreadyRunningOnPrimary = primaryTasks.any { extractPackageName(it) == packageName }
+            var alreadyRunningOnPrimary = primaryTasks.any { extractPackageName(it) == packageName }
 
-            val moveMethod = atm.javaClass.getMethod(
-                "moveRootTaskToDisplay",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
             var movedTarget = 0
             var wasTopOnDisplay0 = false
             var hostTaskId = -1
@@ -850,26 +1000,30 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
                         primaryDisplayId
                     }
                     moveMethod.invoke(atm, taskId, destDisplayId)
+                    if (destDisplayId == primaryDisplayId) {
+                        alreadyRunningOnPrimary = true
+                    }
                     movedTarget = destDisplayId
                     log("reclaimEscapedPackage($packageName): moved task=$taskId ($comp) from display 0 -> $destDisplayId (onPrimary=$alreadyRunningOnPrimary)")
                 }
             }
             if (movedTarget > 0) {
-                if (now - reclaimWindowStartMs > 3_000L) {
-                    reclaimWindowStartMs = now
-                    reclaimCountInWindow = 1
-                } else {
-                    reclaimCountInWindow++
-                    if (reclaimCountInWindow >= 4) {
-                        reclaimCooldownUntilMs = now + 10_000L
-                        log("reclaimEscapedPackage($packageName): loop protection triggered, pausing reclaim for 10s")
+                synchronized(reclaimLock) {
+                    if (now - reclaimWindowStartMs > 3_000L) {
+                        reclaimWindowStartMs = now
+                        reclaimCountInWindow = 1
+                    } else {
+                        reclaimCountInWindow++
+                        if (reclaimCountInWindow >= 4) {
+                            reclaimCooldownUntilMs = now + 10_000L
+                            log("reclaimEscapedPackage($packageName): loop protection triggered, pausing reclaim for 10s")
+                        }
                     }
                 }
                 invalidateFocusCache()
                 if (wasTopOnDisplay0 && hostTaskId > 0) {
                     try {
-                        val focusMethod = atm.javaClass.getMethod("setFocusedRootTask", Int::class.javaPrimitiveType)
-                        focusMethod.invoke(atm, hostTaskId)
+                        setFocusedRootTaskMethod?.invoke(atm, hostTaskId)
                     } catch (_: Throwable) {
                     }
                 }
@@ -884,11 +1038,13 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     override fun getDisplayTasksSummary(): String {
-        val ids = listOfNotNull(
-            0,
-            topDisplay?.display?.displayId?.takeIf { it > 0 },
-            bottomDisplay?.display?.displayId?.takeIf { it > 0 }
-        )
+        val ids = synchronized(displayLock) {
+            listOfNotNull(
+                0,
+                topDisplay?.display?.displayId?.takeIf { it > 0 },
+                bottomDisplay?.display?.displayId?.takeIf { it > 0 }
+            )
+        }
         return buildString {
             for (id in ids) {
                 val tasks = getTasksOnDisplay(id)
@@ -906,12 +1062,8 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
 
     override fun swapTasksBetweenDisplays(topDisplayId: Int, bottomDisplayId: Int): Boolean {
         val atm = activityTaskManager ?: return false
+        val moveMethod = moveRootTaskToDisplayMethod ?: return false
         return try {
-            val moveMethod = atm.javaClass.getMethod(
-                "moveRootTaskToDisplay",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
             val topTasks = getTasksOnDisplay(topDisplayId)
             val bottomTasks = getTasksOnDisplay(bottomDisplayId)
 
@@ -940,11 +1092,7 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
             return false
         }
         var closedAny = false
-        val removeMethod = try {
-            atm?.javaClass?.getMethod("removeTask", Int::class.javaPrimitiveType)
-        } catch (_: Throwable) {
-            null
-        }
+        val removeMethod = removeTaskMethod
 
         for (task in tasks) {
             val taskId = extractTaskId(task)
@@ -967,27 +1115,11 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
     }
 
     override fun forceStopPackage(packageName: String): Boolean {
-        if (packageName.startsWith("-") || !PACKAGE_NAME_REGEX.matches(packageName)) {
+        if (!isValidPackageName(packageName)) {
             log("forceStopPackage rejected invalid package: $packageName")
             return false
         }
-        return try {
-            val process = ProcessBuilder("am", "force-stop", packageName)
-                .redirectErrorStream(true)
-                .start()
-            val finished = process.waitFor(AM_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                log("am force-stop timed out after ${AM_TIMEOUT_SECONDS}s: $packageName")
-                return false
-            }
-            val exitCode = process.exitValue()
-            log("am force-stop $packageName -> exitCode=$exitCode")
-            exitCode == 0
-        } catch (e: Throwable) {
-            log("am force-stop $packageName failed", e)
-            false
-        }
+        return runAmCommand(listOf("am", "force-stop", packageName), "am force-stop $packageName")
     }
 
     override fun getDebugLog(): String {
@@ -997,38 +1129,49 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
 
     private fun resolvePerfSysfsPaths() {
         if (perfPathsResolved) return
-        perfPathsResolved = true
-        try {
-            val cores = mutableListOf<java.io.File>()
-            for (core in 0..11) {
-                val f = java.io.File("/sys/devices/system/cpu/cpu$core/cpufreq/scaling_cur_freq")
-                if (f.exists()) cores.add(f)
-            }
-            cachedCpuFreqFiles = cores
-        } catch (_: Throwable) {}
+        synchronized(perfLock) {
+            if (perfPathsResolved) return
+            try {
+                val cores = mutableListOf<java.io.File>()
+                for (core in 0..11) {
+                    val f = java.io.File("/sys/devices/system/cpu/cpu$core/cpufreq/scaling_cur_freq")
+                    if (f.exists()) cores.add(f)
+                }
+                cachedCpuFreqFiles = cores
+            } catch (_: Throwable) {}
 
-        try {
-            val thermalDir = java.io.File("/sys/class/thermal")
-            val zones = thermalDir.listFiles { file -> file.name.startsWith("thermal_zone") } ?: emptyArray()
-            for (zone in zones) {
-                val typeFile = java.io.File(zone, "type")
-                val tempFile = java.io.File(zone, "temp")
-                if (!typeFile.exists() || !tempFile.exists()) continue
-                val type = typeFile.readText().trim().lowercase(Locale.US)
-                val isCpuZone = type.contains("cpu") || type.contains("soc") ||
-                    type.contains("tsens") || type.contains("exynos") ||
-                    type.contains("qcom") || type.contains("msm_therm") ||
-                    type.contains("ap_therm") || type.contains("ap-therm")
-                if (isCpuZone) {
-                    val raw = tempFile.readText().trim().toDoubleOrNull() ?: continue
-                    val degC = if (raw > 1000.0) raw / 1000.0 else raw
-                    if (degC in 15.0..110.0) {
-                        cachedCpuTempFile = tempFile
-                        break
+            try {
+                val thermalDir = java.io.File("/sys/class/thermal")
+                val zones = thermalDir.listFiles { file -> file.name.startsWith("thermal_zone") } ?: emptyArray()
+                for (zone in zones) {
+                    val typeFile = java.io.File(zone, "type")
+                    val tempFile = java.io.File(zone, "temp")
+                    if (!typeFile.exists() || !tempFile.exists()) continue
+                    val type = typeFile.readText().trim().lowercase(Locale.US)
+                    val isCpuZone = type.contains("cpu") || type.contains("soc") ||
+                        type.contains("tsens") || type.contains("exynos") ||
+                        type.contains("qcom") || type.contains("msm_therm") ||
+                        type.contains("ap_therm") || type.contains("ap-therm")
+                    if (isCpuZone) {
+                        val raw = tempFile.readText().trim().toDoubleOrNull() ?: continue
+                        val degC = if (raw > 1000.0) raw / 1000.0 else raw
+                        if (degC in 15.0..110.0) {
+                            cachedCpuTempFile = tempFile
+                            break
+                        }
                     }
                 }
-            }
-        } catch (_: Throwable) {}
+            } catch (_: Throwable) {}
+
+            try {
+                val gpuFreqFile = java.io.File("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq")
+                if (gpuFreqFile.exists()) cachedGpuFreqFile = gpuFreqFile
+                val gpuBusyFile = java.io.File("/sys/class/kgsl/kgsl-3d0/gpubusy")
+                if (gpuBusyFile.exists()) cachedGpuBusyFile = gpuBusyFile
+            } catch (_: Throwable) {}
+
+            perfPathsResolved = true
+        }
     }
 
     override fun getPerformanceStats(displayId: Int): String {
@@ -1058,13 +1201,11 @@ class VirtualDisplayUserService(private val baseContext: Context) : IVirtualDisp
         var gpuFreqStr = "--"
         var gpuLoadStr = "--"
         try {
-            val gpuFreqFile = java.io.File("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq")
-            if (gpuFreqFile.exists()) {
+            cachedGpuFreqFile?.let { gpuFreqFile ->
                 val hz = gpuFreqFile.readText().trim().toLongOrNull() ?: 0L
                 if (hz > 0) gpuFreqStr = "${hz / 1_000_000L} MHz"
             }
-            val gpuBusyFile = java.io.File("/sys/class/kgsl/kgsl-3d0/gpubusy")
-            if (gpuBusyFile.exists()) {
+            cachedGpuBusyFile?.let { gpuBusyFile ->
                 val parts = gpuBusyFile.readText().trim().split(Regex("\\s+"))
                 if (parts.size >= 2) {
                     val busy = parts[0].toDoubleOrNull() ?: 0.0

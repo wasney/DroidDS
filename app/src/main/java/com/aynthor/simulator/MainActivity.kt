@@ -70,6 +70,7 @@ import com.aynthor.simulator.ui.LayoutEditorController
 import com.aynthor.simulator.service.VirtualDisplayUserService
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
         private const val BOTTOM_WIDTH = 1240
         private const val BOTTOM_HEIGHT = 1080
         private const val VIRTUAL_DPI = 320
+        private val crashHandlerInstalled = AtomicBoolean(false)
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -135,6 +137,7 @@ class MainActivity : AppCompatActivity() {
 
     private val clientDeathToken = android.os.Binder()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val scheduledExecutor = Executors.newSingleThreadScheduledExecutor()
     private val perfExecutor = Executors.newSingleThreadExecutor()
     private val inputExecutor = Executors.newSingleThreadExecutor()
     private val joystickRunning = AtomicBoolean(false)
@@ -143,6 +146,7 @@ class MainActivity : AppCompatActivity() {
 
     private var userService: IVirtualDisplayService? = null
     private var isServiceBound = false
+    @Volatile private var isCreatingDisplays = false
     private var topSurfaceReady = false
     private var bottomSurfaceReady = false
 
@@ -162,6 +166,11 @@ class MainActivity : AppCompatActivity() {
     private var lastLauncherStickNavMs = 0L
     private var isLightThemeActive = false
     private var isWindowNotFocusable = false
+    private var lastRootWidth = 0
+    private var lastRootHeight = 0
+    private val globalLayoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+        updateWindowFocusability()
+    }
     private val uiHandler = Handler(Looper.getMainLooper())
     private val clockFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
@@ -211,8 +220,10 @@ class MainActivity : AppCompatActivity() {
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            userService = IVirtualDisplayService.Stub.asInterface(binder)
-            try { userService?.registerClientDeathToken(clientDeathToken) } catch (_: Throwable) {}
+            val svc = IVirtualDisplayService.Stub.asInterface(binder)
+            userService = svc
+            try { svc?.registerClientDeathToken(clientDeathToken) } catch (_: Throwable) {}
+            try { svc?.setKernelGamepadEnabled(prefs.isUseKernelGamepad()) } catch (_: Throwable) {}
             isServiceBound = true
             tryCreateVirtualDisplays()
         }
@@ -220,6 +231,7 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceDisconnected(name: ComponentName?) {
             userService = null
             isServiceBound = false
+            isCreatingDisplays = false
             primaryDisplayId = -1
             secondaryDisplayId = -1
         }
@@ -233,6 +245,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             userService = null
             isServiceBound = false
+            isCreatingDisplays = false
             showShizukuOverlay(getString(R.string.shizuku_not_running), showAction = true, isPermission = false)
         }
     }
@@ -262,15 +275,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                val sw = java.io.StringWriter()
-                throwable.printStackTrace(java.io.PrintWriter(sw))
-                val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-                java.io.File(filesDir, "last_crash.txt").writeText("[$ts] Thread: ${thread.name}\n$sw")
-            } catch (_: Throwable) {}
-            prevHandler?.uncaughtException(thread, throwable)
+        if (crashHandlerInstalled.compareAndSet(false, true)) {
+            val appFilesDir = applicationContext.filesDir
+            val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val sw = java.io.StringWriter()
+                    throwable.printStackTrace(java.io.PrintWriter(sw))
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    java.io.File(appFilesDir, "last_crash.txt").writeText("[$ts] Thread: ${thread.name}\n$sw")
+                } catch (_: Throwable) {}
+                prevHandler?.uncaughtException(thread, throwable)
+            }
         }
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -280,6 +296,9 @@ class MainActivity : AppCompatActivity() {
 
         setupFullscreen()
         binding.root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.width == lastRootWidth && v.height == lastRootHeight) return@addOnLayoutChangeListener
+            lastRootWidth = v.width
+            lastRootHeight = v.height
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, v.width, v.height))
             }
@@ -328,11 +347,8 @@ class MainActivity : AppCompatActivity() {
         applyOrientationMode()
         applyDisplayLayout()
         updatePhysicalControllerState()
-        binding.root.viewTreeObserver.addOnGlobalLayoutListener {
-            updateWindowFocusability()
-        }
+        binding.root.viewTreeObserver.addOnGlobalLayoutListener(globalLayoutListener)
         updateWindowFocusability()
-        uiHandler.post(homeRefreshRunnable)
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
@@ -361,6 +377,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyAppTheme()
         applyDisplayLayout()
         syncSurfaceMetadata()
     }
@@ -902,6 +919,7 @@ class MainActivity : AppCompatActivity() {
             hideForSearch = topSearchQuery.isNotBlank(),
             maxItems = 6,
             iconDp = 36,
+            isTopDrawer = true,
             onClick = { app ->
                 prefs.recordAppLaunch(app.packageName)
                 launchAppOnDisplay(app, activeTopDisplayId, hideLauncherAfter = true)
@@ -913,6 +931,7 @@ class MainActivity : AppCompatActivity() {
             hideForSearch = bottomSearchQuery.isNotBlank(),
             maxItems = 4,
             iconDp = 30,
+            isTopDrawer = false,
             onClick = { app ->
                 prefs.recordAppLaunch(app.packageName)
                 binding.bottomLauncherOverlay.visibility = View.GONE
@@ -927,14 +946,17 @@ class MainActivity : AppCompatActivity() {
         hideForSearch: Boolean,
         maxItems: Int,
         iconDp: Int,
+        isTopDrawer: Boolean,
         onClick: (AppInfo) -> Unit
     ) {
         if (!prefs.isShowRecentRow() || hideForSearch) {
             section.visibility = View.GONE
             return
         }
+        val showAll = prefs.isShowAllApps()
+        val hidden = prefs.getHiddenPackages()
         val recentApps = allApps
-            .filter { prefs.getLastLaunchTime(it.packageName) > 0L }
+            .filter { (showAll || !hidden.contains(it.packageName)) && prefs.getLastLaunchTime(it.packageName) > 0L }
             .sortedByDescending { prefs.getLastLaunchTime(it.packageName) }
             .take(maxItems)
 
@@ -962,7 +984,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener { onClick(app) }
                 setOnLongClickListener {
-                    showAppContextMenu(app)
+                    showAppContextMenu(app, isTopDrawer)
                     true
                 }
             }
@@ -1106,9 +1128,9 @@ class MainActivity : AppCompatActivity() {
             "chiaki", "xbplay", "steamlink", "geforcenow", "pizzaboy", "myboy", "myoldboy"
         )
 
-        val buckets = LinkedHashMap<String, MutableList<String>>()
+        val buckets = LinkedHashMap<String, LinkedHashSet<String>>()
         fun addToBucket(folder: String, pkg: String) {
-            buckets.getOrPut(folder) { mutableListOf() }.add(pkg)
+            buckets.getOrPut(folder) { LinkedHashSet() }.add(pkg)
         }
 
         for (app in allApps) {
@@ -1179,7 +1201,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showCreateFolderDialog() {
+    private fun showCreateFolderDialog(initialPackage: String? = null) {
         val input = EditText(this).apply {
             hint = "Folder name (e.g. Emulators, Switch)"
             setSingleLine(true)
@@ -1191,8 +1213,13 @@ class MainActivity : AppCompatActivity() {
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     prefs.addFolder(name)
+                    if (!initialPackage.isNullOrBlank()) {
+                        prefs.setAppInFolder(name, initialPackage, true)
+                        Toast.makeText(this, "Added app to new folder '$name'", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Folder '$name' created. Long-press it or any app to add apps.", Toast.LENGTH_SHORT).show()
+                    }
                     refreshLauncherList()
-                    Toast.makeText(this, "Folder '$name' created. Long-press it or any app to add apps.", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -1387,7 +1414,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     2 -> {
                         if (folders.isEmpty()) {
-                            showCreateFolderDialog()
+                            showCreateFolderDialog(app.packageName)
                         } else {
                             val checked = BooleanArray(folders.size) { i ->
                                 prefs.getAppsInFolder(folders[i]).contains(app.packageName)
@@ -1841,6 +1868,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isAnyOverlayVisible(): Boolean {
+        return binding.launcherOverlay.visibility == View.VISIBLE ||
+            binding.bottomLauncherOverlay.visibility == View.VISIBLE ||
+            (::settingsSheet.isInitialized && settingsSheet.isVisible) ||
+            (::onboardingOverlay.isInitialized && onboardingOverlay.isVisible) ||
+            (::layoutEditor.isInitialized && layoutEditor.isEditModeActive)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isGamepadKey = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
             (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
@@ -1854,7 +1889,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (isGamepadKey && binding.launcherOverlay.visibility != View.VISIBLE) {
+        if (isGamepadKey && !isAnyOverlayVisible()) {
             val targetId = primaryDisplayId
             if (targetId > 0) {
                 inputExecutor.execute {
@@ -1890,7 +1925,7 @@ class MainActivity : AppCompatActivity() {
             handleTopLauncherStick(effX, effY)
             return true
         }
-        if (isJoystick && binding.launcherOverlay.visibility != View.VISIBLE) {
+        if (isJoystick && !isAnyOverlayVisible()) {
             val targetId = primaryDisplayId
             if (targetId > 0) {
                 val ax = event.getAxisValue(MotionEvent.AXIS_X)
@@ -1978,19 +2013,30 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        if (isCreatingDisplays) return
+        isCreatingDisplays = true
         ioExecutor.execute {
-            val ids = service.createDisplays(
-                topSurface, TOP_WIDTH, TOP_HEIGHT, VIRTUAL_DPI,
-                bottomSurface, BOTTOM_WIDTH, BOTTOM_HEIGHT, VIRTUAL_DPI
-            )
+            val ids = try {
+                service.createDisplays(
+                    topSurface, TOP_WIDTH, TOP_HEIGHT, VIRTUAL_DPI,
+                    bottomSurface, BOTTOM_WIDTH, BOTTOM_HEIGHT, VIRTUAL_DPI
+                )
+            } catch (e: Throwable) {
+                addLocalLog("createDisplays failed: ${e.message}")
+                null
+            }
             runOnUiThread {
-                if (ids != null && ids.size >= 2 && ids[0] > 0 && ids[1] > 0) {
-                    primaryDisplayId = ids[0]
-                    secondaryDisplayId = ids[1]
-                    syncSurfaceMetadata()
-                } else {
-                    localLogs.add("createDisplays returned invalid IDs: ${ids?.contentToString()}")
-                    showDebugLogDialog()
+                try {
+                    if (ids != null && ids.size >= 2 && ids[0] > 0 && ids[1] > 0) {
+                        primaryDisplayId = ids[0]
+                        secondaryDisplayId = ids[1]
+                        syncSurfaceMetadata()
+                    } else {
+                        localLogs.add("createDisplays returned invalid IDs: ${ids?.contentToString()}")
+                        showDebugLogDialog()
+                    }
+                } finally {
+                    isCreatingDisplays = false
                 }
             }
         }
@@ -2340,8 +2386,11 @@ class MainActivity : AppCompatActivity() {
                     false
                 }
                 if (ok) {
-                    try { Thread.sleep(180L) } catch (_: InterruptedException) {}
-                    try { service.focusDisplay(-finalDisplayId) } catch (_: Throwable) {}
+                    try {
+                        scheduledExecutor.schedule({
+                            try { service.focusDisplay(-finalDisplayId) } catch (_: Throwable) {}
+                        }, 180L, TimeUnit.MILLISECONDS)
+                    } catch (_: Throwable) {}
                     runOnUiThread {
                         addLocalLog("Launched ${app.packageName} on display $finalDisplayId (via service)")
                         if (redirectedToTopFromDualScreen) {
@@ -2404,6 +2453,7 @@ class MainActivity : AppCompatActivity() {
         }
         userService = null
         isServiceBound = false
+        isCreatingDisplays = false
         primaryDisplayId = -1
         secondaryDisplayId = -1
     }
@@ -2718,6 +2768,8 @@ class MainActivity : AppCompatActivity() {
         updateDrawerFilterButtons()
         refreshLauncherList()
         updateBottomActionButton()
+        val useKernel = prefs.isUseKernelGamepad()
+        ioExecutor.execute { try { userService?.setKernelGamepadEnabled(useKernel) } catch (_: Throwable) {} }
         binding.root.post {
             applyGamepadAppearance()
         }
@@ -2747,6 +2799,8 @@ class MainActivity : AppCompatActivity() {
                         binding.virtualFaceButtons.isXboxLayout =
                             (prefs.getFaceButtonLayout() == SimulatorPrefs.FACE_LAYOUT_XBOX)
                     }
+                    val useKernel = prefs.isUseKernelGamepad()
+                    ioExecutor.execute { try { userService?.setKernelGamepadEnabled(useKernel) } catch (_: Throwable) {} }
                     applyGamepadAppearance()
                 }
 
@@ -3043,16 +3097,10 @@ class MainActivity : AppCompatActivity() {
         val bottomDisplay = secondaryDisplayId
         val service = userService ?: return
         if (topDisplay <= 0 || pkg == packageName) return
-        ioExecutor.execute {
+
+        fun runAttempt(allowRetry: Boolean) {
             try {
-                if (retryIfUnfound) {
-                    Thread.sleep(140L)
-                }
-                var movedDisplay = service.reclaimEscapedPackage(pkg, topDisplay, bottomDisplay, packageName)
-                if (movedDisplay <= 0 && retryIfUnfound) {
-                    Thread.sleep(280L)
-                    movedDisplay = service.reclaimEscapedPackage(pkg, topDisplay, bottomDisplay, packageName)
-                }
+                val movedDisplay = service.reclaimEscapedPackage(pkg, topDisplay, bottomDisplay, packageName)
                 if (movedDisplay > 0) {
                     runOnUiThread {
                         if (movedDisplay == secondaryDisplayId) {
@@ -3061,14 +3109,40 @@ class MainActivity : AppCompatActivity() {
                         }
                         addLocalLog("Auto-routed escaped $pkg task to display $movedDisplay")
                     }
+                } else if (allowRetry) {
+                    try {
+                        scheduledExecutor.schedule({ runAttempt(allowRetry = false) }, 280L, TimeUnit.MILLISECONDS)
+                    } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {
             }
         }
+
+        if (retryIfUnfound) {
+            try {
+                scheduledExecutor.schedule({ runAttempt(allowRetry = true) }, 140L, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {}
+        } else {
+            ioExecutor.execute { runAttempt(allowRetry = false) }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        uiHandler.removeCallbacks(homeRefreshRunnable)
+        uiHandler.post(homeRefreshRunnable)
+    }
+
+    override fun onStop() {
+        uiHandler.removeCallbacks(homeRefreshRunnable)
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        if (::appUpdater.isInitialized) {
+            appUpdater.onActivityResumed()
+        }
         if (::onboardingOverlay.isInitialized) {
             onboardingOverlay.refreshLiveStatus()
         }
@@ -3084,15 +3158,19 @@ class MainActivity : AppCompatActivity() {
         if (!isFinishing && !isChangingConfigurations) {
             scheduleEscapedAppReclaim(retryIfUnfound = true)
         }
-        // Release any held virtual keys so nothing stays stuck when switching apps
+        // Release any held virtual keys immediately so nothing stays stuck when switching apps
         keyRepeatRunnables.values.forEach { uiHandler.removeCallbacks(it) }
-        pendingKeyUpRunnables.values.forEach { uiHandler.removeCallbacks(it) }
         keyRepeatRunnables.clear()
+        pendingKeyUpRunnables.values.forEach { uiHandler.removeCallbacks(it) }
+        pendingKeyUpRunnables.clear()
+        val now = SystemClock.uptimeMillis()
         val heldKeys = keyDownTimes.keys.toList()
         for (kc in heldKeys) {
-            handleVirtualKey(kc, false)
+            handleVirtualKeyImmediate(kc, isDown = false, now = now)
         }
-        if (leftStickX != 0f || leftStickY != 0f || rightStickX != 0f || rightStickY != 0f || lTrigger != 0f || rTrigger != 0f) {
+        if (leftStickX != 0f || leftStickY != 0f || rightStickX != 0f || rightStickY != 0f ||
+            lTrigger != 0f || rTrigger != 0f || hatX != 0f || hatY != 0f
+        ) {
             leftStickX = 0f
             leftStickY = 0f
             rightStickX = 0f
@@ -3101,12 +3179,15 @@ class MainActivity : AppCompatActivity() {
             rTrigger = 0f
             hatX = 0f
             hatY = 0f
-            sendVirtualJoystick()
+            sendVirtualJoystick(force = true)
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::binding.isInitialized && binding.root.viewTreeObserver.isAlive) {
+            binding.root.viewTreeObserver.removeOnGlobalLayoutListener(globalLayoutListener)
+        }
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
@@ -3117,6 +3198,7 @@ class MainActivity : AppCompatActivity() {
         if (::appUpdater.isInitialized) {
             appUpdater.shutdown()
         }
+        scheduledExecutor.shutdownNow()
         ioExecutor.shutdownNow()
         inputExecutor.shutdownNow()
     }

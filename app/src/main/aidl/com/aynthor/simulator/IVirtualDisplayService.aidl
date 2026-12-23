@@ -79,4 +79,6 @@ interface IVirtualDisplayService {
     int reclaimEscapedPackage(String packageName, int primaryDisplayId, int secondaryDisplayId, String hostPackageName) = 16;
 
     String getDisplayTasksSummary() = 17;
+
+    oneway void setKernelGamepadEnabled(boolean enabled) = 18;
 }
