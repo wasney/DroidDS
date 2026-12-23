@@ -65,8 +65,17 @@ class AppLauncherAdapter(
         if (!checkedPackages.add(packageName)) {
             checkedPackages.remove(packageName)
         }
-        val idx = items.indexOfFirst { it is DrawerItem.App && it.app.packageName == packageName }
-        if (idx >= 0) notifyItemChanged(idx) else notifyDataSetChanged()
+        var updatedAny = false
+        for (i in items.indices) {
+            val item = items[i]
+            if (item is DrawerItem.App && item.app.packageName == packageName) {
+                notifyItemChanged(i)
+                updatedAny = true
+            }
+        }
+        if (!updatedAny) {
+            notifyDataSetChanged()
+        }
         onSelectionChanged?.invoke(checkedPackages.size)
     }
 
@@ -134,6 +143,24 @@ class AppLauncherAdapter(
 
     override fun getItemCount(): Int = items.size
 
+    private val accentColor = Color.parseColor("#4C9AFF")
+    private val textDark = Color.parseColor("#18181B")
+    private val textLight = Color.parseColor("#F0F0F5")
+    private val itemHighlightBgLight = Color.parseColor("#DBEAFE")
+    private val itemHighlightBgDark = Color.parseColor("#1E3A5F")
+    private val itemBgLight = Color.parseColor("#E4E4E7")
+    private val itemBgDark = Color.parseColor("#1A1A22")
+    private val itemStrokeLight = Color.parseColor("#D4D4D8")
+    private val itemStrokeDark = Color.parseColor("#2A2A35")
+    private val badgeUncheckedBgLight = Color.parseColor("#22000000")
+    private val badgeUncheckedBgDark = Color.parseColor("#33000000")
+    private val badgeUncheckedStrokeLight = Color.parseColor("#71717A")
+    private val badgeUncheckedStrokeDark = Color.parseColor("#88FFFFFF")
+    private val folderPreviewBgLight = Color.parseColor("#D4D4DF")
+    private val folderPreviewBgDark = Color.parseColor("#282838")
+    private val folderPreviewStrokeLight = Color.parseColor("#B4B4C4")
+    private val folderPreviewStrokeDark = Color.parseColor("#44445C")
+
     inner class AppViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val iconView: ImageView = itemView.findViewById(R.id.appIcon)
         private val folderPreviewGrid: LinearLayout = itemView.findViewById(R.id.folderPreviewGrid)
@@ -147,7 +174,7 @@ class AppLauncherAdapter(
         private val badgeView: TextView = itemView.findViewById(R.id.appSelectBadge)
 
         fun bind(item: DrawerItem, isFocusSelected: Boolean, isChecked: Boolean) {
-            labelView.setTextColor(if (isLightTheme) Color.parseColor("#18181B") else Color.parseColor("#F0F0F5"))
+            labelView.setTextColor(if (isLightTheme) textDark else textLight)
 
             when (item) {
                 is DrawerItem.App -> bindApp(item.app, isFocusSelected, isChecked)
@@ -166,11 +193,11 @@ class AppLauncherAdapter(
             val bg = GradientDrawable().apply {
                 cornerRadius = 18f
                 if (highlighted) {
-                    setColor(if (isLightTheme) Color.parseColor("#DBEAFE") else Color.parseColor("#1E3A5F"))
-                    setStroke(4, Color.parseColor("#4C9AFF"))
+                    setColor(if (isLightTheme) itemHighlightBgLight else itemHighlightBgDark)
+                    setStroke(4, accentColor)
                 } else {
-                    setColor(if (isLightTheme) Color.parseColor("#E4E4E7") else Color.parseColor("#1A1A22"))
-                    setStroke(1, if (isLightTheme) Color.parseColor("#D4D4D8") else Color.parseColor("#2A2A35"))
+                    setColor(if (isLightTheme) itemBgLight else itemBgDark)
+                    setStroke(1, if (isLightTheme) itemStrokeLight else itemStrokeDark)
                 }
             }
             itemView.background = bg
@@ -180,10 +207,10 @@ class AppLauncherAdapter(
                 val badgeBg = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     if (isChecked) {
-                        setColor(Color.parseColor("#4C9AFF"))
+                        setColor(accentColor)
                     } else {
-                        setColor(if (isLightTheme) Color.parseColor("#22000000") else Color.parseColor("#33000000"))
-                        setStroke(3, if (isLightTheme) Color.parseColor("#71717A") else Color.parseColor("#88FFFFFF"))
+                        setColor(if (isLightTheme) badgeUncheckedBgLight else badgeUncheckedBgDark)
+                        setStroke(3, if (isLightTheme) badgeUncheckedStrokeLight else badgeUncheckedStrokeDark)
                     }
                 }
                 badgeView.background = badgeBg
@@ -241,11 +268,11 @@ class AppLauncherAdapter(
             val previewBg = GradientDrawable().apply {
                 cornerRadius = 22f
                 if (isLightTheme) {
-                    setColor(Color.parseColor("#D4D4DF"))
-                    setStroke(2, Color.parseColor("#B4B4C4"))
+                    setColor(folderPreviewBgLight)
+                    setStroke(2, folderPreviewStrokeLight)
                 } else {
-                    setColor(Color.parseColor("#282838"))
-                    setStroke(2, Color.parseColor("#44445C"))
+                    setColor(folderPreviewBgDark)
+                    setStroke(2, folderPreviewStrokeDark)
                 }
             }
             folderPreviewGrid.background = previewBg
@@ -264,11 +291,11 @@ class AppLauncherAdapter(
             val bg = GradientDrawable().apply {
                 cornerRadius = 18f
                 if (highlighted) {
-                    setColor(if (isLightTheme) Color.parseColor("#DBEAFE") else Color.parseColor("#1E3A5F"))
-                    setStroke(4, Color.parseColor("#4C9AFF"))
+                    setColor(if (isLightTheme) itemHighlightBgLight else itemHighlightBgDark)
+                    setStroke(4, accentColor)
                 } else {
-                    setColor(if (isLightTheme) Color.parseColor("#E4E4E7") else Color.parseColor("#1A1A22"))
-                    setStroke(1, if (isLightTheme) Color.parseColor("#D4D4D8") else Color.parseColor("#2A2A35"))
+                    setColor(if (isLightTheme) itemBgLight else itemBgDark)
+                    setStroke(1, if (isLightTheme) itemStrokeLight else itemStrokeDark)
                 }
             }
             itemView.background = bg

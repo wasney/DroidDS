@@ -102,6 +102,8 @@ class LayoutEditorController(
     private var hudAtBottom: Boolean = false
     private var suppressSliderCallbacks: Boolean = false
     private var isEditing: Boolean = false
+    private var editingPortrait: Boolean = false
+    private var initialSplitPercent: Float = 0.53f
 
     val isEditModeActive: Boolean
         get() = isEditing
@@ -194,12 +196,19 @@ class LayoutEditorController(
             isFocusable = true
         }
 
-        // HUD Row 1: Editing badge, Grid Snap, Move HUD, Reset All, Save & Done
+        // HUD Row 1: Editing badge, Grid Snap, Move HUD, Reset All, Cancel, Save & Done
+        val row1Scroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
         val row1 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
@@ -259,13 +268,21 @@ class LayoutEditorController(
         }
         row1.addView(btnResetAll)
 
+        val btnCancel = createHudPill("Cancel", filled = false) {
+            exitEditMode(save = false)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+        }
+        row1.addView(btnCancel)
+
         val btnSaveDone = createHudPill("Save & Done", filled = true) {
             exitEditMode(save = true)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         }
         row1.addView(btnSaveDone)
-        hudCard.addView(row1)
+        row1Scroll.addView(row1)
+        hudCard.addView(row1Scroll)
 
         // Subtle divider between Row 1 and Inspector Row 2
         hudCard.addView(View(context).apply {
@@ -277,11 +294,18 @@ class LayoutEditorController(
         })
 
         // HUD Row 2: Selected Item label + Size slider + Opacity slider + Reset Item
+        val row2Scroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
         val row2 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
@@ -358,7 +382,8 @@ class LayoutEditorController(
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         }
         row2.addView(btnResetItem)
-        hudCard.addView(row2)
+        row2Scroll.addView(row2)
+        hudCard.addView(row2Scroll)
 
         editorOverlay.addView(hudCard)
     }
@@ -510,6 +535,8 @@ class LayoutEditorController(
 
         isEditing = true
         val portrait = isPortraitNow()
+        editingPortrait = portrait
+        initialSplitPercent = prefs.getSplitPercent()
         workingMap = HashMap(prefs.getCustomLayout(portrait))
         val orientText = if (portrait) "Portrait" else "Landscape"
         val leftLbl = modeBadgeLabel(true, prefs.getLeftControlMode())
@@ -564,7 +591,10 @@ class LayoutEditorController(
                     item
                 }
             }
-            prefs.setCustomLayout(isPortraitNow(), enriched)
+            prefs.setCustomLayout(editingPortrait, enriched)
+        } else if (kotlin.math.abs(prefs.getSplitPercent() - initialSplitPercent) >= 0.001f) {
+            prefs.setSplitPercent(initialSplitPercent)
+            callbacks.onSplitPercentChanged()
         }
         editorOverlay.visibility = View.GONE
         proxyLayer.removeAllViews()
@@ -769,23 +799,28 @@ class LayoutEditorController(
         syncAllProxiesAndSplitBar()
     }
 
+    private fun syncSingleProxy(id: ItemId) {
+        val view = items[id] ?: return
+        val proxy = proxyBoxes[id] ?: return
+        val m = measureItemBoxInRoot(id, view)
+        val (normW, normH) = normalizeBaseSize(id, m.width, m.height)
+        val visW = (normW * view.scaleX).roundToInt().coerceAtLeast(dp(36))
+        val visH = (normH * view.scaleY).roundToInt().coerceAtLeast(dp(32))
+
+        val lp = proxy.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != visW || lp.height != visH) {
+            lp.width = visW
+            lp.height = visH
+            proxy.layoutParams = lp
+        }
+        proxy.x = m.centerX - visW / 2f
+        proxy.y = m.centerY - visH / 2f
+    }
+
     private fun syncAllProxiesAndSplitBar() {
-        for ((id, view) in items) {
+        for (id in items.keys) {
             val proxy = proxyBoxes[id] ?: continue
-            val m = measureItemBoxInRoot(id, view)
-            val (normW, normH) = normalizeBaseSize(id, m.width, m.height)
-            val visW = (normW * view.scaleX).roundToInt().coerceAtLeast(dp(36))
-            val visH = (normH * view.scaleY).roundToInt().coerceAtLeast(dp(32))
-
-            val lp = proxy.layoutParams as FrameLayout.LayoutParams
-            if (lp.width != visW || lp.height != visH) {
-                lp.width = visW
-                lp.height = visH
-                proxy.layoutParams = lp
-            }
-            proxy.x = m.centerX - visW / 2f
-            proxy.y = m.centerY - visH / 2f
-
+            syncSingleProxy(id)
             val isSel = (id == selectedId)
             proxy.background = if (isSel) {
                 roundedRect(
@@ -856,7 +891,7 @@ class LayoutEditorController(
                         )
                         workingMap[storageKeyFor(id)] = updated
                         placeItemInFreeLayer(id, items[id]!!, updated, rootW, rootH, prefs.getGamepadOpacity())
-                        syncAllProxiesAndSplitBar()
+                        syncSingleProxy(id)
                     }
                     true
                 }
@@ -881,7 +916,8 @@ class LayoutEditorController(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = event.rawY - downRawY
-                    val rawPct = (startPct + dy / rootH.toFloat()).coerceIn(0.40f, 0.66f)
+                    val rawPct = (startPct + dy / rootH.toFloat())
+                        .coerceIn(SimulatorPrefs.MIN_SPLIT_PERCENT, SimulatorPrefs.MAX_SPLIT_PERCENT)
                     val snappedPct = (rawPct * 100f).roundToInt() / 100f
                     if (kotlin.math.abs(snappedPct - prefs.getSplitPercent()) >= 0.005f) {
                         prefs.setSplitPercent(snappedPct)
@@ -927,9 +963,9 @@ class LayoutEditorController(
         val opacityPct = (effOpacity * 100f).roundToInt().coerceIn(20, 100)
 
         suppressSliderCallbacks = true
-        sliderSize.value = (scalePct / 5 * 5).toFloat().coerceIn(60f, 150f)
+        sliderSize.value = (((scalePct + 2) / 5) * 5).toFloat().coerceIn(60f, 150f)
         tvSizeValue.text = "$scalePct%"
-        sliderOpacity.value = (opacityPct / 5 * 5).toFloat().coerceIn(20f, 100f)
+        sliderOpacity.value = (((opacityPct + 2) / 5) * 5).toFloat().coerceIn(20f, 100f)
         tvOpacityValue.text = "$opacityPct%"
         suppressSliderCallbacks = false
     }
@@ -996,6 +1032,7 @@ class LayoutEditorController(
     // -------------------------------------------------------------------------
     private class GridOverlayView(context: Context) : View(context) {
         var showGrid: Boolean = true
+        private val scrimColor = Color.parseColor("#5506080E")
         private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#18FFFFFF")
             strokeWidth = 1f
@@ -1004,7 +1041,7 @@ class LayoutEditorController(
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            canvas.drawColor(Color.parseColor("#5506080E"))
+            canvas.drawColor(scrimColor)
             if (!showGrid) return
             val step = (32f * resources.displayMetrics.density).coerceAtLeast(24f)
             var x = step

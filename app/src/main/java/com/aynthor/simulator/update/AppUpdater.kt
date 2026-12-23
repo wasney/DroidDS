@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import com.aynthor.simulator.BuildConfig
 import com.aynthor.simulator.prefs.SimulatorPrefs
 import org.json.JSONArray
 import java.io.File
@@ -27,6 +28,7 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /**
@@ -47,6 +49,67 @@ class AppUpdater(
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 15_000
         private const val MAX_REDIRECTS = 5
+
+        internal fun isTrustedGitHubDownloadUrl(url: URL): Boolean {
+            if (!url.protocol.equals("https", ignoreCase = true)) return false
+            val host = url.host.lowercase(Locale.US)
+            return host == "github.com" ||
+                host == "api.github.com" ||
+                host.endsWith(".github.com") ||
+                host.endsWith(".githubusercontent.com")
+        }
+
+        /**
+         * Semantic version comparator that ignores GitHub Actions `-b<run_number>` suffixes so
+         * an installed `2.9.0-pre` never false-triggers on its own `v2.9.0-pre-b60` tag, while
+         * correctly recognizing `2.9.0-pre2`, `2.9.0`, `2.9.1`, or `3.0.0` as newer.
+         */
+        internal fun isRemoteNewer(currentRaw: String, remoteRaw: String): Boolean {
+            val cur = parseVersion(currentRaw)
+            val rem = parseVersion(remoteRaw)
+            if (rem.major != cur.major) return rem.major > cur.major
+            if (rem.minor != cur.minor) return rem.minor > cur.minor
+            if (rem.patch != cur.patch) return rem.patch > cur.patch
+            if (rem.stageRank != cur.stageRank) return rem.stageRank > cur.stageRank
+            return rem.stageNum > cur.stageNum
+        }
+
+        private data class ParsedVersion(
+            val major: Int,
+            val minor: Int,
+            val patch: Int,
+            val stageRank: Int, // 0=alpha, 1=beta, 2=pre, 3=rc, 4=stable
+            val stageNum: Int
+        )
+
+        private fun parseVersion(raw: String): ParsedVersion {
+            val cleaned = raw.trim()
+                .removePrefix("v")
+                .removePrefix("V")
+                .replace(Regex("-b\\d+$", RegexOption.IGNORE_CASE), "")
+
+            val parts = cleaned.split("-", limit = 2)
+            val nums = parts[0].split(".")
+            val major = nums.getOrNull(0)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+            val minor = nums.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+            val patch = nums.getOrNull(2)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+
+            val qual = parts.getOrNull(1)?.lowercase(Locale.US) ?: ""
+            val stageRank = when {
+                qual.isEmpty() -> 4
+                qual.startsWith("rc") -> 3
+                qual.startsWith("pre") -> 2
+                qual.startsWith("beta") -> 1
+                qual.startsWith("alpha") -> 0
+                else -> 2
+            }
+            val stageNum = if (qual.isEmpty()) {
+                0
+            } else {
+                Regex("\\d+").find(qual)?.value?.toIntOrNull() ?: 1
+            }
+            return ParsedVersion(major, minor, patch, stageRank, stageNum)
+        }
     }
 
     data class ReleaseInfo(
@@ -64,8 +127,24 @@ class AppUpdater(
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val isChecking = AtomicBoolean(false)
+    private val isDownloading = AtomicBoolean(false)
+    private val activeDownloadConn = AtomicReference<HttpURLConnection?>(null)
+    private var pendingInstallApk: File? = null
+
+    fun onActivityResumed() {
+        val apk = pendingInstallApk ?: return
+        if (!apk.exists()) {
+            pendingInstallApk = null
+            return
+        }
+        if (activity.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = null
+            launchPackageInstaller(apk)
+        }
+    }
 
     fun shutdown() {
+        activeDownloadConn.getAndSet(null)?.disconnect()
         updateExecutor.shutdownNow()
     }
 
@@ -73,9 +152,9 @@ class AppUpdater(
         return try {
             val pm = activity.packageManager
             val info = pm.getPackageInfo(activity.packageName, 0)
-            info.versionName ?: "2.9.6-pre"
+            info.versionName ?: BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "2.9.6-pre"
+            BuildConfig.VERSION_NAME
         }
     }
 
@@ -163,6 +242,8 @@ class AppUpdater(
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val arr = JSONArray(body)
+            var bestWithApk: ReleaseInfo? = null
+            var bestOverall: ReleaseInfo? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optBoolean("draft", false)) continue
@@ -188,7 +269,7 @@ class AppUpdater(
                     }
                 }
 
-                return ReleaseInfo(
+                val candidate = ReleaseInfo(
                     tagName = tag,
                     displayName = name,
                     notes = notes,
@@ -197,8 +278,16 @@ class AppUpdater(
                     apkDownloadUrl = apkUrl,
                     apkFileName = apkName
                 )
+                if (bestOverall == null || isRemoteNewer(bestOverall.tagName, candidate.tagName)) {
+                    bestOverall = candidate
+                }
+                if (!candidate.apkDownloadUrl.isNullOrBlank() &&
+                    (bestWithApk == null || isRemoteNewer(bestWithApk.tagName, candidate.tagName))
+                ) {
+                    bestWithApk = candidate
+                }
             }
-            return null
+            return bestWithApk ?: bestOverall
         } finally {
             conn.disconnect()
         }
@@ -245,15 +334,6 @@ class AppUpdater(
 
         builder.setNegativeButton("Later", null)
         builder.show()
-    }
-
-    private fun isTrustedGitHubDownloadUrl(url: URL): Boolean {
-        if (!url.protocol.equals("https", ignoreCase = true)) return false
-        val host = url.host.lowercase(Locale.US)
-        return host == "github.com" ||
-            host == "api.github.com" ||
-            host.endsWith(".github.com") ||
-            host.endsWith(".githubusercontent.com")
     }
 
     private fun openVerifiedDownloadConnection(initialUrl: String): HttpURLConnection {
@@ -331,6 +411,10 @@ class AppUpdater(
             openUrl(release.htmlUrl)
             return
         }
+        if (!isDownloading.compareAndSet(false, true)) {
+            Toast.makeText(activity, "An update download is already in progress…", Toast.LENGTH_SHORT).show()
+            return
+        }
 
         val cancelled = AtomicBoolean(false)
         val density = activity.resources.displayMetrics.density
@@ -361,6 +445,12 @@ class AppUpdater(
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ ->
                 cancelled.set(true)
+                val connToAbort = activeDownloadConn.getAndSet(null)
+                if (connToAbort != null) {
+                    Thread({
+                        try { connToAbort.disconnect() } catch (_: Throwable) {}
+                    }, "DroiDS-UpdateAbort").apply { isDaemon = true }.start()
+                }
             }
             .create()
         dialog.show()
@@ -375,6 +465,7 @@ class AppUpdater(
                 outFile = targetFile
 
                 conn = openVerifiedDownloadConnection(apkUrl)
+                activeDownloadConn.set(conn)
 
                 val totalBytes = conn.contentLengthLong
                 var downloaded = 0L
@@ -403,9 +494,9 @@ class AppUpdater(
                                         val totalMb = totalBytes / (1024f * 1024f)
                                         progressBar.isIndeterminate = false
                                         progressBar.progress = pct
-                                        statusText.text = String.format("Downloading… %d%% (%.1f / %.1f MB)", pct, dlMb, totalMb)
+                                        statusText.text = String.format(Locale.US, "Downloading… %d%% (%.1f / %.1f MB)", pct, dlMb, totalMb)
                                     } else {
-                                        statusText.text = String.format("Downloading… %.1f MB", dlMb)
+                                        statusText.text = String.format(Locale.US, "Downloading… %.1f MB", dlMb)
                                     }
                                 }
                             }
@@ -413,6 +504,10 @@ class AppUpdater(
                     }
                 }
 
+                if (cancelled.get()) {
+                    targetFile.delete()
+                    return@execute
+                }
                 if (downloaded <= 0L) {
                     targetFile.delete()
                     throw IllegalStateException("Downloaded APK is empty.")
@@ -448,16 +543,19 @@ class AppUpdater(
                     }
                 }
             } finally {
-                conn?.disconnect()
+                activeDownloadConn.compareAndSet(conn, null)
+                try { conn?.disconnect() } catch (_: Throwable) {}
+                isDownloading.set(false)
             }
         }
     }
 
     private fun triggerApkInstall(apkFile: File) {
         if (!activity.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
             AlertDialog.Builder(activity)
                 .setTitle("Allow App Installs")
-                .setMessage("To install updates directly, enable \"Allow from this source\" for DroiDS, then return and tap Install.")
+                .setMessage("To install updates directly, enable \"Allow from this source\" for DroiDS. Installation will resume when you return.")
                 .setPositiveButton("Open Settings") { _, _ ->
                     try {
                         val intent = Intent(
@@ -470,12 +568,16 @@ class AppUpdater(
                     }
                 }
                 .setNeutralButton("Install Now") { _, _ ->
+                    pendingInstallApk = null
                     launchPackageInstaller(apkFile)
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton("Cancel") { _, _ ->
+                    pendingInstallApk = null
+                }
                 .show()
             return
         }
+        pendingInstallApk = null
         launchPackageInstaller(apkFile)
     }
 
@@ -506,57 +608,5 @@ class AppUpdater(
         } catch (_: Throwable) {
             Toast.makeText(activity, "No browser app found", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    /**
-     * Semantic version comparator that ignores GitHub Actions `-b<run_number>` suffixes so
-     * an installed `2.9.0-pre` never false-triggers on its own `v2.9.0-pre-b60` tag, while
-     * correctly recognizing `2.9.0-pre2`, `2.9.0`, `2.9.1`, or `3.0.0` as newer.
-     */
-    internal fun isRemoteNewer(currentRaw: String, remoteRaw: String): Boolean {
-        val cur = parseVersion(currentRaw)
-        val rem = parseVersion(remoteRaw)
-        if (rem.major != cur.major) return rem.major > cur.major
-        if (rem.minor != cur.minor) return rem.minor > cur.minor
-        if (rem.patch != cur.patch) return rem.patch > cur.patch
-        if (rem.stageRank != cur.stageRank) return rem.stageRank > cur.stageRank
-        return rem.stageNum > cur.stageNum
-    }
-
-    private data class ParsedVersion(
-        val major: Int,
-        val minor: Int,
-        val patch: Int,
-        val stageRank: Int, // 0=alpha, 1=beta, 2=pre, 3=rc, 4=stable
-        val stageNum: Int
-    )
-
-    private fun parseVersion(raw: String): ParsedVersion {
-        val cleaned = raw.trim()
-            .removePrefix("v")
-            .removePrefix("V")
-            .replace(Regex("-b\\d+$", RegexOption.IGNORE_CASE), "")
-
-        val parts = cleaned.split("-", limit = 2)
-        val nums = parts[0].split(".")
-        val major = nums.getOrNull(0)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-        val minor = nums.getOrNull(1)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-        val patch = nums.getOrNull(2)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-
-        val qual = parts.getOrNull(1)?.lowercase() ?: ""
-        val stageRank = when {
-            qual.isEmpty() -> 4
-            qual.startsWith("rc") -> 3
-            qual.startsWith("pre") -> 2
-            qual.startsWith("beta") -> 1
-            qual.startsWith("alpha") -> 0
-            else -> 2
-        }
-        val stageNum = if (qual.isEmpty()) {
-            0
-        } else {
-            Regex("\\d+").find(qual)?.value?.toIntOrNull() ?: 1
-        }
-        return ParsedVersion(major, minor, patch, stageRank, stageNum)
     }
 }

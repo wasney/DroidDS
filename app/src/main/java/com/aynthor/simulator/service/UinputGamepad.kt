@@ -65,6 +65,7 @@ class UinputGamepad(private val logger: (String) -> Unit) {
         return """{"code":$code,"info":{"value":0,"minimum":$min,"maximum":$max,"fuzz":0,"flat":0,"resolution":0}}"""
     }
 
+    @Synchronized
     fun start(): Boolean {
         if (isActive && process?.isAlive == true) return true
         hasError = false
@@ -243,9 +244,6 @@ class UinputGamepad(private val logger: (String) -> Unit) {
             val ids = InputDevice.getDeviceIds()
             ids.firstOrNull { id ->
                 InputDevice.getDevice(id)?.name == DEVICE_NAME
-            } ?: ids.firstOrNull { id ->
-                val d = InputDevice.getDevice(id)
-                d != null && d.supportsSource(InputDevice.SOURCE_JOYSTICK)
             } ?: -1
         } catch (_: Throwable) {
             -1
@@ -255,6 +253,13 @@ class UinputGamepad(private val logger: (String) -> Unit) {
     @Synchronized
     fun stop() {
         isActive = false
+        cachedDeviceId = -1
+        dpadU = false
+        dpadD = false
+        dpadL = false
+        dpadR = false
+        lastHatX = 0
+        lastHatY = 0
         try {
             writer?.close()
         } catch (_: Throwable) {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.droids.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 68
-        versionName = "2.9.8-pre"
+        versionCode = 69
+        versionName = "2.9.9-pre"
     }
 
     signingConfigs {
@@ -57,6 +57,7 @@ android {
 
     buildFeatures {
         aidl = true
+        buildConfig = true
         viewBinding = true
     }
 }
@@ -72,4 +73,7 @@ dependencies {
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

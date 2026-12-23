@@ -360,33 +360,6 @@
                 android:textSize="12.5sp" />
         </LinearLayout>
 
-        <!-- Shizuku Permission / Status Overlay -->
-        <LinearLayout
-            android:id="@+id/shizukuOverlay"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#F208080A"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="24dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/shizukuStatusText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:text="@string/shizuku_waiting"
-                android:textColor="#F0F0F5"
-                android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/btnShizukuAction"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="@string/grant_shizuku" />
-        </LinearLayout>
     </FrameLayout>
 
     <!-- Bottom-Center: Secondary 1240x1080 Screen -->
@@ -1084,7 +1057,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Launcher / Home"
                 android:src="@android:drawable/ic_menu_myplaces"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnSwap"
@@ -1094,7 +1067,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Swap Screens"
                 android:src="@android:drawable/ic_menu_sort_by_size"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnLaunchBottom"
@@ -1104,7 +1077,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Launch on Bottom"
                 android:src="@android:drawable/ic_menu_add"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnCloseBottom"
@@ -1114,7 +1087,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Bottom Home / Close Bottom App"
                 android:src="@android:drawable/ic_delete"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <TextView
                 android:id="@+id/btnToggleLeftStick"
@@ -1244,7 +1217,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Settings"
                 android:src="@android:drawable/ic_menu_preferences"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnToggleTouch"
@@ -1253,7 +1226,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Toggle Touch Controls"
                 android:src="@android:drawable/ic_menu_view"
-                android:tint="#9CA3AF" />
+                app:tint="#9CA3AF" />
 
             <ImageButton
                 android:id="@+id/btnExit"
@@ -1263,7 +1236,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Stop / Exit"
                 android:src="@android:drawable/ic_menu_close_clear_cancel"
-                android:tint="#EF4444" />
+                app:tint="#EF4444" />
         </LinearLayout>
 
         <!-- Right Virtual Gamepad -->

@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.widget.ImageViewCompat
+import com.aynthor.simulator.BuildConfig
 import com.aynthor.simulator.R
 import com.aynthor.simulator.prefs.SimulatorPrefs
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -404,7 +405,8 @@ class SettingsSheetController(
 
     fun updateSheetHeight(rootHeightPx: Int) {
         if (rootHeightPx <= 0) return
-        val desired = (rootHeightPx * 0.56f).roundToInt().coerceIn(dp(320), dp(560))
+        val maxH = (rootHeightPx * 0.85f).roundToInt()
+        val desired = minOf((rootHeightPx * 0.56f).roundToInt().coerceIn(dp(320), dp(560)), maxH)
         val lp = sheetContainer.layoutParams as FrameLayout.LayoutParams
         if (lp.height != desired) {
             lp.height = desired
@@ -431,8 +433,8 @@ class SettingsSheetController(
         callbacks.onVisibilityChanged(true)
 
         val startOffset = (sheetContainer.layoutParams.height.takeIf { it > 0 } ?: dp(380)).toFloat()
-        sheetContainer.animate().cancel()
-        backdropView.animate().cancel()
+        sheetContainer.animate().setListener(null).cancel()
+        backdropView.animate().setListener(null).cancel()
         sheetContainer.translationY = startOffset
         backdropView.alpha = 0f
 
@@ -453,8 +455,8 @@ class SettingsSheetController(
         isAnimatingOut = true
 
         val targetY = (sheetContainer.height.takeIf { it > 0 } ?: dp(380)).toFloat()
-        sheetContainer.animate().cancel()
-        backdropView.animate().cancel()
+        sheetContainer.animate().setListener(null).cancel()
+        backdropView.animate().setListener(null).cancel()
 
         backdropView.animate()
             .alpha(0f)
@@ -465,7 +467,14 @@ class SettingsSheetController(
             .setDuration(180L)
             .setInterpolator(AccelerateInterpolator(1.4f))
             .setListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled || !isAnimatingOut) return
                     overlayRoot.visibility = View.GONE
                     sheetContainer.translationY = 0f
                     isAnimatingOut = false
@@ -662,7 +671,9 @@ class SettingsSheetController(
 
         // Card 2: Screen Split slider + quick preset chips (live preview on top game!)
         val splitCard = createFocusCard("Screen Split")
-        val curSplitPct = (prefs.getSplitPercent() * 100f).roundToInt().coerceIn(45, 62)
+        val minSplit = SimulatorPrefs.MIN_SPLIT_PCT_INT
+        val maxSplit = SimulatorPrefs.MAX_SPLIT_PCT_INT
+        val curSplitPct = (prefs.getSplitPercent() * 100f).roundToInt().coerceIn(minSplit, maxSplit)
 
         val splitHeaderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -701,12 +712,12 @@ class SettingsSheetController(
         }
 
         val splitSlider = createExpressiveSlider(
-            valueFrom = 45f,
-            valueTo = 62f,
+            valueFrom = minSplit.toFloat(),
+            valueTo = maxSplit.toFloat(),
             stepSize = 1f,
             initialValue = curSplitPct.toFloat()
         ) { newVal ->
-            val pct = newVal.roundToInt().coerceIn(45, 62)
+            val pct = newVal.roundToInt().coerceIn(minSplit, maxSplit)
             tvSplitDesc.text = "Top $pct%  •  Bottom ${100 - pct}%"
             tvSplitBadge.text = "$pct%"
             updatePresetHighlight(pct)
@@ -1151,9 +1162,9 @@ class SettingsSheetController(
     // -------------------------------------------------------------------------
     private fun buildAboutTab() {
         val versionName = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.9.0-pre"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "2.9.0-pre"
+            BuildConfig.VERSION_NAME
         }
 
         val updatesCard = createFocusCard("Version & Updates")
@@ -1166,7 +1177,7 @@ class SettingsSheetController(
             ).apply { bottomMargin = dp(8) }
         }
         versionRow.addView(TextView(context).apply {
-            text = "DroiDS (Official Prerelease)"
+            text = if (versionName.contains("-")) "DroiDS (Prerelease)" else "DroiDS"
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.textPrimary)
