@@ -206,7 +206,7 @@ class MainActivity : AppCompatActivity() {
             .daemon(false)
             .processNameSuffix("virtual_display_service")
             .debuggable(false)
-            .version(68)
+            .version(BuildConfig.VERSION_CODE)
     }
 
     private val serviceConnection = object : ServiceConnection {

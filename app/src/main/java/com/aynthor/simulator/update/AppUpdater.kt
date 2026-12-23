@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import com.aynthor.simulator.BuildConfig
 import com.aynthor.simulator.prefs.SimulatorPrefs
 import org.json.JSONArray
 import java.io.File
@@ -73,9 +74,9 @@ class AppUpdater(
         return try {
             val pm = activity.packageManager
             val info = pm.getPackageInfo(activity.packageName, 0)
-            info.versionName ?: "2.9.6-pre"
+            info.versionName ?: BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "2.9.6-pre"
+            BuildConfig.VERSION_NAME
         }
     }
 

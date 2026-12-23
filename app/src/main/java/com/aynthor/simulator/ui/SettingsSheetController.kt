@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.widget.ImageViewCompat
+import com.aynthor.simulator.BuildConfig
 import com.aynthor.simulator.R
 import com.aynthor.simulator.prefs.SimulatorPrefs
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -1151,9 +1152,9 @@ class SettingsSheetController(
     // -------------------------------------------------------------------------
     private fun buildAboutTab() {
         val versionName = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.9.0-pre"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "2.9.0-pre"
+            BuildConfig.VERSION_NAME
         }
 
         val updatesCard = createFocusCard("Version & Updates")
@@ -1166,7 +1167,7 @@ class SettingsSheetController(
             ).apply { bottomMargin = dp(8) }
         }
         versionRow.addView(TextView(context).apply {
-            text = "DroiDS (Official Prerelease)"
+            text = if (versionName.contains("-")) "DroiDS (Prerelease)" else "DroiDS"
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.textPrimary)
