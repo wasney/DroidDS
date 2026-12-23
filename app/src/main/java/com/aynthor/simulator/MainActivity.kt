@@ -15,11 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatDelegate
@@ -246,7 +243,7 @@ class MainActivity : AppCompatActivity() {
             userService = null
             isServiceBound = false
             isCreatingDisplays = false
-            showShizukuOverlay(getString(R.string.shizuku_not_running), showAction = true, isPermission = false)
+            showShizukuOverlay(getString(R.string.shizuku_not_running))
         }
     }
 
@@ -257,11 +254,7 @@ class MainActivity : AppCompatActivity() {
                     if (grantResult == PackageManager.PERMISSION_GRANTED) {
                         checkShizukuAndBind()
                     } else {
-                        showShizukuOverlay(
-                            getString(R.string.shizuku_permission_needed),
-                            showAction = true,
-                            isPermission = true
-                        )
+                        showShizukuOverlay(getString(R.string.shizuku_permission_needed))
                     }
                 }
             }
@@ -520,12 +513,7 @@ class MainActivity : AppCompatActivity() {
      * so search boxes and controller drawer navigation still receive keyboard/key focus.
      */
     private fun updateWindowFocusability() {
-        val needsFocus = binding.launcherOverlay.visibility == View.VISIBLE ||
-            binding.bottomLauncherOverlay.visibility == View.VISIBLE ||
-            binding.shizukuOverlay.visibility == View.VISIBLE ||
-            (::settingsSheet.isInitialized && settingsSheet.isVisible) ||
-            (::onboardingOverlay.isInitialized && onboardingOverlay.isVisible) ||
-            (::layoutEditor.isInitialized && layoutEditor.isEditModeActive)
+        val needsFocus = isAnyOverlayVisible()
         val shouldBeNotFocusable = !needsFocus
         if (shouldBeNotFocusable == isWindowNotFocusable) return
         isWindowNotFocusable = shouldBeNotFocusable
@@ -1880,24 +1868,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkShizukuAndBind() {
         if (!Shizuku.pingBinder()) {
-            showShizukuOverlay(
-                getString(R.string.shizuku_not_running),
-                showAction = true,
-                isPermission = false
-            )
+            showShizukuOverlay(getString(R.string.shizuku_not_running))
             return
         }
 
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            showShizukuOverlay(
-                getString(R.string.shizuku_permission_needed),
-                showAction = true,
-                isPermission = true
-            )
+            showShizukuOverlay(getString(R.string.shizuku_permission_needed))
             return
         }
 
-        binding.shizukuOverlay.visibility = View.GONE
         if (::onboardingOverlay.isInitialized) {
             onboardingOverlay.dismissIfReconnectMode()
             onboardingOverlay.refreshLiveStatus()
@@ -1906,15 +1885,14 @@ class MainActivity : AppCompatActivity() {
             try {
                 Shizuku.bindUserService(userServiceArgs, serviceConnection)
             } catch (e: Throwable) {
-                showShizukuOverlay("Shizuku bind failed: ${e.message}", showAction = true, isPermission = false)
+                showShizukuOverlay("Shizuku bind failed: ${e.message}")
             }
         } else {
             tryCreateVirtualDisplays()
         }
     }
 
-    private fun showShizukuOverlay(message: String, showAction: Boolean, isPermission: Boolean) {
-        binding.shizukuOverlay.visibility = View.GONE
+    private fun showShizukuOverlay(message: String) {
         if (::onboardingOverlay.isInitialized) {
             onboardingOverlay.refreshTheme(isLightThemeActive)
             if (onboardingOverlay.isInWizardMode) {
@@ -2174,26 +2152,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun showLaunchOnBottomPicker() {
-        val targetDisplayId = activeBottomDisplayId
-        if (targetDisplayId <= 0) {
-            Toast.makeText(this, "Bottom virtual display not ready", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val showAll = prefs.isShowAllApps()
-        val hidden = prefs.getHiddenPackages()
-        val candidates = if (showAll) allApps else allApps.filterNot { hidden.contains(it.packageName) }
-        if (candidates.isEmpty()) return
-
-        val names = candidates.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Launch App on Bottom Screen")
-            .setItems(names) { _, which ->
-                launchAppOnDisplay(candidates[which], targetDisplayId, hideLauncherAfter = false)
-            }
-            .show()
     }
 
     private fun launchAppOnDisplay(app: AppInfo, displayId: Int, hideLauncherAfter: Boolean) {

@@ -360,33 +360,6 @@
                 android:textSize="12.5sp" />
         </LinearLayout>
 
-        <!-- Shizuku Permission / Status Overlay -->
-        <LinearLayout
-            android:id="@+id/shizukuOverlay"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#F208080A"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="24dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/shizukuStatusText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:text="@string/shizuku_waiting"
-                android:textColor="#F0F0F5"
-                android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/btnShizukuAction"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="@string/grant_shizuku" />
-        </LinearLayout>
     </FrameLayout>
 
     <!-- Bottom-Center: Secondary 1240x1080 Screen -->
