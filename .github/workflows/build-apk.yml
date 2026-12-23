@@ -1,12 +1,9 @@
-name: Unpack, Build & Release Signed APK
+name: Build & Release Signed APK
 
 on:
   push:
-    branches:
-      - main
-      - master
-    paths:
-      - 'DroiDS-v*.zip'
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -17,18 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Unpack DroiDS release zip if present
-        run: |
-          ZIP_FILE=$(ls DroiDS-v*.zip 2>/dev/null | head -n 1 || true)
-          if [ -n "$ZIP_FILE" ]; then
-            unzip -o "$ZIP_FILE" -x ".github/*"
-            rm -f DroiDS-v*.zip
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git diff --cached --quiet || (git commit -m "Unpack $ZIP_FILE" && git push)
-          fi
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -54,7 +39,7 @@ jobs:
           echo "$DROIDS_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/droids-release.jks"
           echo "DROIDS_KEYSTORE_PATH=$RUNNER_TEMP/droids-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build & Rename Signed Release APK
+      - name: Test, Build & Rename Signed Release APK
         env:
           DROIDS_KEYSTORE_PASSWORD: ${{ secrets.DROIDS_KEYSTORE_PASSWORD }}
           DROIDS_KEY_ALIAS: ${{ secrets.DROIDS_KEY_ALIAS }}
@@ -64,10 +49,16 @@ jobs:
             gradle wrapper --gradle-version 8.9
           fi
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace
           VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
-          VERSION_NAME=${VERSION_NAME:-"2.9.0-pre"}
+          VERSION_NAME=${VERSION_NAME:-"2.9.9-pre"}
           echo "APP_VERSION=$VERSION_NAME" >> "$GITHUB_ENV"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
           mkdir -p release_apks
           cp app/build/outputs/apk/release/app-release.apk "release_apks/DroiDS-v${VERSION_NAME}.apk"
 
@@ -84,8 +75,8 @@ jobs:
       - name: Publish Signed Release APK to GitHub Releases
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: v${{ env.APP_VERSION }}-b${{ github.run_number }}
+          tag_name: ${{ env.RELEASE_TAG }}
           name: DroiDS v${{ env.APP_VERSION }} (Build #${{ github.run_number }})
-          prerelease: ${{ contains(env.APP_VERSION, '-pre') || contains(env.APP_VERSION, '-beta') || contains(env.APP_VERSION, '-alpha') }}
+          prerelease: ${{ contains(env.APP_VERSION, '-pre') || contains(env.APP_VERSION, '-beta') || contains(env.APP_VERSION, '-alpha') || contains(env.APP_VERSION, '-rc') }}
           files: release_apks/*.apk
           generate_release_notes: true
