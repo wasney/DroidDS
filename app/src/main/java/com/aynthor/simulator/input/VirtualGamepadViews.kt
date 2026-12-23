@@ -30,6 +30,13 @@ class VirtualDpadView @JvmOverloads constructor(
     private var leftPressed = false
     private var rightPressed = false
 
+    private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    private val upRect = RectF()
+    private val downRect = RectF()
+    private val leftRect = RectF()
+    private val rightRect = RectF()
+    private val centerRect = RectF()
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#242429")
         style = Paint.Style.FILL
@@ -37,7 +44,7 @@ class VirtualDpadView @JvmOverloads constructor(
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#484852")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 1.2f * density
     }
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#4C9AFF")
@@ -45,7 +52,7 @@ class VirtualDpadView @JvmOverloads constructor(
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#D0D0D8")
-        textSize = 26f
+        textSize = 10f * density
         textAlign = Paint.Align.CENTER
     }
 
@@ -58,34 +65,35 @@ class VirtualDpadView @JvmOverloads constructor(
         val cy = h / 2f
         val arm = size / 3f
         val halfArm = arm / 2f
-        val r = 14f
+        val r = 5.5f * density
+        val textOffset = 3.5f * density
 
         // Up
-        val upRect = RectF(cx - halfArm, cy - size / 2f, cx + halfArm, cy - halfArm)
+        upRect.set(cx - halfArm, cy - size / 2f, cx + halfArm, cy - halfArm)
         canvas.drawRoundRect(upRect, r, r, if (upPressed) activePaint else bgPaint)
         canvas.drawRoundRect(upRect, r, r, borderPaint)
-        canvas.drawText("▲", cx, upRect.centerY() + 9f, labelPaint)
+        canvas.drawText("▲", cx, upRect.centerY() + textOffset, labelPaint)
 
         // Down
-        val downRect = RectF(cx - halfArm, cy + halfArm, cx + halfArm, cy + size / 2f)
+        downRect.set(cx - halfArm, cy + halfArm, cx + halfArm, cy + size / 2f)
         canvas.drawRoundRect(downRect, r, r, if (downPressed) activePaint else bgPaint)
         canvas.drawRoundRect(downRect, r, r, borderPaint)
-        canvas.drawText("▼", cx, downRect.centerY() + 9f, labelPaint)
+        canvas.drawText("▼", cx, downRect.centerY() + textOffset, labelPaint)
 
         // Left
-        val leftRect = RectF(cx - size / 2f, cy - halfArm, cx - halfArm, cy + halfArm)
+        leftRect.set(cx - size / 2f, cy - halfArm, cx - halfArm, cy + halfArm)
         canvas.drawRoundRect(leftRect, r, r, if (leftPressed) activePaint else bgPaint)
         canvas.drawRoundRect(leftRect, r, r, borderPaint)
-        canvas.drawText("◀", leftRect.centerX(), cy + 9f, labelPaint)
+        canvas.drawText("◀", leftRect.centerX(), cy + textOffset, labelPaint)
 
         // Right
-        val rightRect = RectF(cx + halfArm, cy - halfArm, cx + size / 2f, cy + halfArm)
+        rightRect.set(cx + halfArm, cy - halfArm, cx + size / 2f, cy + halfArm)
         canvas.drawRoundRect(rightRect, r, r, if (rightPressed) activePaint else bgPaint)
         canvas.drawRoundRect(rightRect, r, r, borderPaint)
-        canvas.drawText("▶", rightRect.centerX(), cy + 9f, labelPaint)
+        canvas.drawText("▶", rightRect.centerX(), cy + textOffset, labelPaint)
 
         // Center
-        val centerRect = RectF(cx - halfArm, cy - halfArm, cx + halfArm, cy + halfArm)
+        centerRect.set(cx - halfArm, cy - halfArm, cx + halfArm, cy + halfArm)
         canvas.drawRect(centerRect, bgPaint)
     }
 
@@ -154,41 +162,52 @@ class VirtualDpadView @JvmOverloads constructor(
     }
 
     private fun setDirections(u: Boolean, d: Boolean, l: Boolean, r: Boolean) {
+        var changed = false
         // Always send releases (ACTION_UP) before new presses (ACTION_DOWN)
         if (!u && upPressed) {
             upPressed = false
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_UP, false)
         }
         if (!d && downPressed) {
             downPressed = false
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_DOWN, false)
         }
         if (!l && leftPressed) {
             leftPressed = false
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_LEFT, false)
         }
         if (!r && rightPressed) {
             rightPressed = false
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_RIGHT, false)
         }
 
         if (u && !upPressed) {
             upPressed = true
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_UP, true)
         }
         if (d && !downPressed) {
             downPressed = true
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_DOWN, true)
         }
         if (l && !leftPressed) {
             leftPressed = true
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_LEFT, true)
         }
         if (r && !rightPressed) {
             rightPressed = true
+            changed = true
             onKeyEvent?.invoke(KeyEvent.KEYCODE_DPAD_RIGHT, true)
         }
-        invalidate()
+        if (changed) {
+            invalidate()
+        }
     }
 
     fun applyTheme(isLight: Boolean) {
@@ -198,11 +217,10 @@ class VirtualDpadView @JvmOverloads constructor(
         invalidate()
     }
 
-
     override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
+        setDirections(false, false, false, false)
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        upPressed = false; downPressed = false; leftPressed = false; rightPressed = false
+        super.onDetachedFromWindow()
     }
 }
 
@@ -222,6 +240,8 @@ class VirtualThumbstickView @JvmOverloads constructor(
     private var lastSentX = 0f
     private var lastSentY = 0f
 
+    private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+
     private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#1D1D22")
         style = Paint.Style.FILL
@@ -229,7 +249,7 @@ class VirtualThumbstickView @JvmOverloads constructor(
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#484852")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 1.2f * density
     }
     private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#52525E")
@@ -238,6 +258,13 @@ class VirtualThumbstickView @JvmOverloads constructor(
     private val knobActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#4C9AFF")
         style = Paint.Style.FILL
+    }
+
+    private fun computeOuterRadius(): Float {
+        val minDim = minOf(width, height).toFloat()
+        if (minDim <= 0f) return 0f
+        val halfMin = minDim * 0.46f
+        return (minDim * 0.40f).coerceAtMost(halfMin)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -250,7 +277,8 @@ class VirtualThumbstickView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val outerR = maxOf(minOf(width, height) * 0.40f, 52f)
+        val outerR = computeOuterRadius()
+        if (outerR <= 0f) return
         val knobR = outerR * 0.42f
 
         canvas.drawCircle(anchorX, anchorY, outerR, basePaint)
@@ -265,14 +293,14 @@ class VirtualThumbstickView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val maxDist = maxOf(minOf(width, height) * 0.38f, 64f)
+        val outerR = computeOuterRadius()
+        val maxDist = outerR * 0.92f
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val idx = event.actionIndex
                 val tx = event.getX(idx)
                 val ty = event.getY(idx)
-                val outerR = maxOf(minOf(width, height) * 0.40f, 52f)
                 if (event.actionMasked == MotionEvent.ACTION_DOWN &&
                     hypot(tx - width / 2f, ty - height / 2f) > outerR * 1.12f
                 ) {
@@ -355,6 +383,15 @@ class VirtualThumbstickView @JvmOverloads constructor(
         invalidate()
     }
 
+    override fun onDetachedFromWindow() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        anchorX = width / 2f
+        anchorY = height / 2f
+        knobX = anchorX
+        knobY = anchorY
+        emitIfChanged(0f, 0f)
+        super.onDetachedFromWindow()
+    }
 }
 
 class VirtualFaceButtonsView @JvmOverloads constructor(
@@ -405,6 +442,8 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
     private val pointerToKey = mutableMapOf<Int, Int>()
     private val activeKeys = mutableSetOf<Int>()
 
+    private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#242429")
         style = Paint.Style.FILL
@@ -412,14 +451,14 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#484852")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 1.2f * density
     }
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 28f
+        textSize = 11f * density
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
@@ -439,6 +478,7 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val textOffset = 4f * density
         for (btn in buttons) {
             val isPressed = activeKeys.contains(btn.keyCode)
             if (isPressed) {
@@ -448,7 +488,7 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
                 canvas.drawCircle(btn.cx, btn.cy, btn.radius, bgPaint)
             }
             canvas.drawCircle(btn.cx, btn.cy, btn.radius, borderPaint)
-            canvas.drawText(btn.label, btn.cx, btn.cy + 10f, textPaint)
+            canvas.drawText(btn.label, btn.cx, btn.cy + textOffset, textPaint)
         }
     }
 
@@ -512,6 +552,7 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
 
     private fun recomputeActiveKeys() {
         val newKeys = pointerToKey.values.toSet()
+        if (newKeys == activeKeys) return
         for (k in activeKeys - newKeys) {
             onKeyEvent?.invoke(k, false)
         }
@@ -530,11 +571,10 @@ class VirtualFaceButtonsView @JvmOverloads constructor(
         invalidate()
     }
 
-
     override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
         pointerToKey.clear()
-        activeKeys.clear()
+        recomputeActiveKeys()
+        super.onDetachedFromWindow()
     }
 }
 
@@ -554,6 +594,8 @@ class VirtualButtonView @JvmOverloads constructor(
 
     private var isPressedState = false
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    private val drawRect = RectF()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#242429")
@@ -566,21 +608,23 @@ class VirtualButtonView @JvmOverloads constructor(
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#484852")
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 1f * density
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E8E8F0")
-        textSize = 24f
+        textSize = 9.5f * density
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val rect = RectF(4f, 4f, width - 4f, height - 4f)
-        canvas.drawRoundRect(rect, 16f, 16f, if (isPressedState) activePaint else bgPaint)
-        canvas.drawRoundRect(rect, 16f, 16f, borderPaint)
-        canvas.drawText(label, width / 2f, height / 2f + 8f, textPaint)
+        val inset = 1.5f * density
+        val radius = 6f * density
+        drawRect.set(inset, inset, width - inset, height - inset)
+        canvas.drawRoundRect(drawRect, radius, radius, if (isPressedState) activePaint else bgPaint)
+        canvas.drawRoundRect(drawRect, radius, radius, borderPaint)
+        canvas.drawText(label, width / 2f, height / 2f + 3.2f * density, textPaint)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -620,10 +664,9 @@ class VirtualButtonView @JvmOverloads constructor(
         invalidate()
     }
 
-
     override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
+        setPressedState(false)
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        isPressedState = false
+        super.onDetachedFromWindow()
     }
 }

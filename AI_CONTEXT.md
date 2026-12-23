@@ -29,11 +29,10 @@ Before refactoring or "optimizing" any of the following, understand **why** they
    - Android has no public/shell API to shift input focus to a `VirtualDisplay` without injecting a touch event. Do not remove `pokeDisplayFocus()` without verifying physical controller routing on-device.
 4. **Keep `isMinifyEnabled = false` in `app/build.gradle.kts`:**
    - `VirtualDisplayUserService.kt` uses reflection into hidden Android APIs (`DisplayManager`, `InputManager.injectInputEvent`, `InputEvent.setDisplayId`, `ActivityTaskManager`). Enabling R8/ProGuard without exhaustive tested keep rules will break Shizuku virtual display creation and input injection at runtime.
-5. **Always Bump Both `versionCode` and `UserServiceArgs.version(...)` Together:**
-   - In `app/build.gradle.kts` (`versionCode = N`) and `MainActivity.kt` (`Shizuku.UserServiceArgs(...).version(N)`), both numbers must match and increment on every release so Shizuku cleanly restarts the shell `UserService` after an in-place APK update.
+5. **Version Sync via `BuildConfig`:**
+   - `MainActivity.kt` uses `Shizuku.UserServiceArgs(...).version(BuildConfig.VERSION_CODE)`, so bumping `versionCode` in `app/build.gradle.kts` automatically keeps the Shizuku `UserService` version in sync and restarts the shell service after an in-place APK update.
 6. **Invisible `Space` Placeholders in `LayoutEditorController.kt`:**
    - When the user drags a control out of its default `LinearLayout` into `freeControlsLayer`, an invisible `android.widget.Space` placeholder is inserted at the original index so `layout_weight="1"` siblings (e.g., D-Pad + Left Stick in `MODE_BOTH`) do not double in size.
-   - `applyShoulderButtonLayout()` in `MainActivity.kt` must always check parent containers before reparenting shoulder buttons to avoid `IllegalStateException`.
 7. **Physical Controller Auto-Switching (`effectiveBottomAspectRatio()` & `resizeBottomDisplay()`):**
    - When a physical controller is connected and touch controls are hidden in 2-Layer mode, sidebar margins drop to `0dp`.
    - `effectiveBottomAspectRatio()` automatically locks the bottom display to `"1240:1080"` (Thor ratio) for dual-screen emulators (`isDualScreenApp && !hasBottomAppRunning`) to prevent stretching, and switches to `"Fill"` for normal bottom apps (browsers, YouTube, Bottom Home), calling `resizeBottomDisplay(w, h, VIRTUAL_DPI)` so the virtual display renders 1:1.
@@ -60,9 +59,8 @@ Before refactoring or "optimizing" any of the following, understand **why** they
 
 ## 4. CI/CD, Signing & Release Workflow
 
-- **Workflow file:** `.github/workflows/build-apk.yml`
-- **Build Trigger:** Triggers **only** when a zip matching `DroiDS-v*.zip` is pushed to `main`/`master` (or manually via `workflow_dispatch`). Editing `README.md`, `AI_CONTEXT.md`, or other files will **not** trigger a build or publish a release.
-- **Zip Format:** Root-level project files (no wrapper folder), with `gradlew` set to `0755`. Note that `unzip -o "$ZIP_FILE" -x ".github/*"` intentionally skips `.github/*`, so workflow edits must be committed directly on GitHub.
+- **CI workflow (`.github/workflows/ci.yml`):** Runs `./gradlew testDebugUnitTest lintDebug assembleDebug` on pushes and pull requests to `main`/`master` and uploads `DroiDS-debug-apk`.
+- **Release workflow (`.github/workflows/build-apk.yml`):** Triggers on `v*` version tag pushes or manual `workflow_dispatch`, runs unit tests + signed `assembleRelease`, and publishes the APK to GitHub Releases. Uses the tag name when pushed via tag or `v<versionName>-b<run_number>` on manual dispatch.
 - **Release Signing (GitHub Secrets — NEVER commit keystores):**
   - `DROIDS_KEYSTORE_BASE64` — Base64-encoded `.jks` release keystore
   - `DROIDS_KEYSTORE_PASSWORD` — Keystore password

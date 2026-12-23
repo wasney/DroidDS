@@ -273,12 +273,12 @@ class OnboardingOverlayController(
         val maxW = if (mode == Mode.SHIZUKU_RECONNECT) dp(640) else dp(860)
         val dm = context.resources.displayMetrics
         val availW = (overlayRoot.width.takeIf { it > 0 } ?: dm.widthPixels) - dp(32)
-        val availH = (overlayRoot.height.takeIf { it > 0 } ?: dm.heightPixels) - dp(32)
+        val availH = ((overlayRoot.height.takeIf { it > 0 } ?: dm.heightPixels) - dp(32)).coerceAtLeast(dp(200))
         val targetW = availW.coerceAtMost(maxW).coerceAtLeast(dp(280))
         val targetH = if (mode == Mode.SHIZUKU_RECONNECT) {
-            ViewGroup.LayoutParams.WRAP_CONTENT
+            availH.coerceAtMost(dp(500))
         } else {
-            availH.coerceAtMost(dp(560)).coerceAtLeast(dp(360))
+            availH.coerceAtMost(dp(560))
         }
 
         modalCard.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
@@ -750,7 +750,8 @@ class OnboardingOverlayController(
             setPadding(dp(18), dp(14), dp(18), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                0,
+                1f
             )
         }
         val body = LinearLayout(context).apply {
