@@ -416,10 +416,7 @@ class MainActivity : AppCompatActivity() {
         val bottomRatio = effectiveBottomAspectRatio()
 
         val layoutMode = if (isPortrait) prefs.getPortraitLayoutMode() else prefs.getLandscapeLayoutMode()
-        val shoulderLayout = if (isPortrait) prefs.getPortraitShoulderLayout() else prefs.getLandscapeShoulderLayout()
-        val stackedOrder = if (isPortrait) prefs.getPortraitStackedOrder() else prefs.getLandscapeStackedOrder()
         val isThreeLayer = (layoutMode == SimulatorPrefs.LAYOUT_3_LAYER)
-        val isStackedShoulders = (shoulderLayout == SimulatorPrefs.SHOULDER_STACKED)
 
         val topLp = binding.topScreenContainer.layoutParams as ConstraintLayout.LayoutParams
         val botLp = binding.bottomScreenContainer.layoutParams as ConstraintLayout.LayoutParams
@@ -479,11 +476,7 @@ class MainActivity : AppCompatActivity() {
             val sidebarClearancePx = if (!touchVisible) {
                 0
             } else {
-                val sidebarMinDp = if (bottomRatio == "Fill") {
-                    if (isStackedShoulders) 114 else 154
-                } else {
-                    if (isStackedShoulders) 96 else 132
-                }
+                val sidebarMinDp = if (bottomRatio == "Fill") 154 else 132
                 dpPx(sidebarMinDp)
             }
 
@@ -514,74 +507,8 @@ class MainActivity : AppCompatActivity() {
         binding.leftSidebar.layoutParams = leftLp
         binding.rightSidebar.layoutParams = rightLp
 
-        applyShoulderButtonLayout(isStackedShoulders, stackedOrder)
         if (::layoutEditor.isInitialized) {
             binding.root.post { layoutEditor.applySavedLayoutForCurrentOrientation() }
-        }
-    }
-
-    private fun applyShoulderButtonLayout(stacked: Boolean, stackedOrder: Int) {
-        val density = resources.displayMetrics.density
-        fun dpPx(v: Int): Int = (v * density).toInt()
-        val gapPx = dpPx(4)
-
-        fun configurePair(
-            container: LinearLayout,
-            firstView: View,
-            secondView: View
-        ) {
-            // If either shoulder button has been custom-positioned in freeControlsLayer,
-            // leave both untouched so we never reparent a child that already has another parent.
-            if (firstView.parent !== container || secondView.parent !== container) return
-            val containerLp = container.layoutParams as LinearLayout.LayoutParams
-            if (stacked) {
-                container.orientation = LinearLayout.VERTICAL
-                containerLp.height = dpPx(68)
-            } else {
-                container.orientation = LinearLayout.HORIZONTAL
-                containerLp.height = dpPx(36)
-            }
-            container.layoutParams = containerLp
-
-            // Reorder children only when needed so all touch listeners stay intact
-            if (container.childCount != 2 ||
-                container.getChildAt(0) !== firstView ||
-                container.getChildAt(1) !== secondView
-            ) {
-                container.removeAllViews()
-                container.addView(firstView)
-                container.addView(secondView)
-            }
-
-            if (stacked) {
-                firstView.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-                ).apply { bottomMargin = gapPx }
-                secondView.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-                )
-            } else {
-                firstView.layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
-                ).apply { marginEnd = gapPx }
-                secondView.layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
-                )
-            }
-        }
-
-        if (stacked) {
-            if (stackedOrder == SimulatorPrefs.STACKED_ORDER_1_OVER_2) {
-                configurePair(binding.leftShoulderContainer, binding.btnL1, binding.btnL2)
-                configurePair(binding.rightShoulderContainer, binding.btnR1, binding.btnR2)
-            } else {
-                configurePair(binding.leftShoulderContainer, binding.btnL2, binding.btnL1)
-                configurePair(binding.rightShoulderContainer, binding.btnR2, binding.btnR1)
-            }
-        } else {
-            // Original adjacent order: [L2 | L1] on left, [R1 | R2] on right
-            configurePair(binding.leftShoulderContainer, binding.btnL2, binding.btnL1)
-            configurePair(binding.rightShoulderContainer, binding.btnR1, binding.btnR2)
         }
     }
 

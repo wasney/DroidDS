@@ -5,10 +5,11 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SimulatorPrefs(context: Context) {
+class SimulatorPrefs internal constructor(private val prefs: SharedPreferences) {
 
-    private val prefs: SharedPreferences =
+    constructor(context: Context) : this(
         context.getSharedPreferences("ayn_thor_prefs", Context.MODE_PRIVATE)
+    )
 
     companion object {
         const val MODE_PRIMARY = 0 // D-Pad or ABXY
@@ -34,11 +35,10 @@ class SimulatorPrefs(context: Context) {
         const val LAYOUT_2_LAYER = 0
         const val LAYOUT_3_LAYER = 1
 
-        const val SHOULDER_ADJACENT = 0
-        const val SHOULDER_STACKED = 1
-
-        const val STACKED_ORDER_2_OVER_1 = 0 // L2 over L1, R2 over R1
-        const val STACKED_ORDER_1_OVER_2 = 1 // L1 over L2, R1 over R2
+        const val MIN_SPLIT_PCT_INT = 40
+        const val MAX_SPLIT_PCT_INT = 68
+        const val MIN_SPLIT_PERCENT = 0.40f
+        const val MAX_SPLIT_PERCENT = 0.68f
 
         private const val KEY_HIDDEN_PACKAGES = "hidden_packages"
         private const val KEY_SPLIT_PERCENT = "split_percent"
@@ -63,10 +63,6 @@ class SimulatorPrefs(context: Context) {
         private const val KEY_SKIPPED_UPDATE_TAG = "skipped_update_tag"
         private const val KEY_LANDSCAPE_LAYOUT_MODE = "landscape_layout_mode"
         private const val KEY_PORTRAIT_LAYOUT_MODE = "portrait_layout_mode"
-        private const val KEY_LANDSCAPE_SHOULDER_LAYOUT = "landscape_shoulder_layout"
-        private const val KEY_PORTRAIT_SHOULDER_LAYOUT = "portrait_shoulder_layout"
-        private const val KEY_LANDSCAPE_STACKED_ORDER = "landscape_stacked_order"
-        private const val KEY_PORTRAIT_STACKED_ORDER = "portrait_stacked_order"
         private const val KEY_CUSTOM_LAYOUT_LANDSCAPE = "custom_layout_landscape"
         private const val KEY_CUSTOM_LAYOUT_PORTRAIT = "custom_layout_portrait"
         private const val KEY_PROFILE_PACKAGES = "app_profile_packages"
@@ -266,10 +262,10 @@ class SimulatorPrefs(context: Context) {
             .apply()
     }
 
-    fun getSplitPercent(): Float = prefs.getFloat(KEY_SPLIT_PERCENT, 0.53f).coerceIn(0.40f, 0.68f)
+    fun getSplitPercent(): Float = prefs.getFloat(KEY_SPLIT_PERCENT, 0.53f).coerceIn(MIN_SPLIT_PERCENT, MAX_SPLIT_PERCENT)
 
     fun setSplitPercent(pct: Float) {
-        prefs.edit().putFloat(KEY_SPLIT_PERCENT, pct.coerceIn(0.40f, 0.68f)).apply()
+        prefs.edit().putFloat(KEY_SPLIT_PERCENT, pct.coerceIn(MIN_SPLIT_PERCENT, MAX_SPLIT_PERCENT)).apply()
     }
 
     fun getTopAspectRatio(): String = prefs.getString(KEY_TOP_ASPECT_RATIO, "16:9") ?: "16:9"
@@ -347,7 +343,9 @@ class SimulatorPrefs(context: Context) {
         return try {
             val obj = JSONObject(raw)
             AppProfile(
-                splitPercent = if (obj.has("split") && !obj.isNull("split")) obj.getDouble("split").toFloat() else null,
+                splitPercent = if (obj.has("split") && !obj.isNull("split")) {
+                    obj.getDouble("split").toFloat().coerceIn(MIN_SPLIT_PERCENT, MAX_SPLIT_PERCENT)
+                } else null,
                 orientationMode = if (obj.has("orient") && !obj.isNull("orient")) obj.getInt("orient") else null,
                 touchOverride = obj.optInt("touch", PROFILE_TOUCH_DEFAULT),
                 pairedBottomPackage = obj.optString("paired", "").takeIf { it.isNotBlank() }
@@ -413,10 +411,6 @@ class SimulatorPrefs(context: Context) {
         root.put("dpadFourWay", isDpadFourWayOnly())
         root.put("landscapeLayoutMode", getLandscapeLayoutMode())
         root.put("portraitLayoutMode", getPortraitLayoutMode())
-        root.put("landscapeShoulderLayout", getLandscapeShoulderLayout())
-        root.put("portraitShoulderLayout", getPortraitShoulderLayout())
-        root.put("landscapeStackedOrder", getLandscapeStackedOrder())
-        root.put("portraitStackedOrder", getPortraitStackedOrder())
         root.put("autoCheckUpdates", isAutoCheckUpdatesEnabled())
         prefs.getString(KEY_CUSTOM_LAYOUT_LANDSCAPE, null)?.let { root.put("customLayoutLandscape", it) }
         prefs.getString(KEY_CUSTOM_LAYOUT_PORTRAIT, null)?.let { root.put("customLayoutPortrait", it) }
@@ -447,19 +441,39 @@ class SimulatorPrefs(context: Context) {
     fun importFromJson(jsonText: String): Boolean {
         return try {
             val root = JSONObject(jsonText)
+            val knownKeys = listOf(
+                "faceLayout", "themeMode", "orientationMode", "splitPercent",
+                "topAspectRatio", "bottomAspectRatio", "touchControls",
+                "leftControlMode", "rightControlMode", "topTouchForwarding",
+                "topSortMode", "bottomSortMode", "showAllApps", "showRecentRow",
+                "showHomeClock", "showHomePerf", "showHomeShortcuts",
+                "showControlCenter", "ccBrightness", "ccVolume", "ccWifi",
+                "ccBluetooth", "ccSleepBottom", "gamepadOpacity", "gamepadScale",
+                "hapticsEnabled", "showL3R3", "useKernelGamepad", "dpadFourWay",
+                "landscapeLayoutMode", "portraitLayoutMode", "autoCheckUpdates",
+                "customLayoutLandscape", "customLayoutPortrait",
+                "hiddenPackages", "dualScreenAdded", "dualScreenRemoved",
+                "folders", "appProfiles"
+            )
+            val hasValidFormat = root.optString("format", "").startsWith("DroiDS-Backup")
+            val hasKnownKey = knownKeys.any { root.has(it) }
+            if (!hasValidFormat && !hasKnownKey) {
+                return false
+            }
+
             val ed = prefs.edit()
-            if (root.has("faceLayout")) ed.putInt(KEY_FACE_LAYOUT, root.getInt("faceLayout"))
-            if (root.has("themeMode")) ed.putInt(KEY_THEME_MODE, root.getInt("themeMode"))
-            if (root.has("orientationMode")) ed.putInt(KEY_ORIENTATION_MODE, root.getInt("orientationMode"))
-            if (root.has("splitPercent")) ed.putFloat(KEY_SPLIT_PERCENT, root.getDouble("splitPercent").toFloat().coerceIn(0.40f, 0.68f))
+            if (root.has("faceLayout")) ed.putInt(KEY_FACE_LAYOUT, root.getInt("faceLayout").coerceIn(FACE_LAYOUT_XBOX, FACE_LAYOUT_NINTENDO))
+            if (root.has("themeMode")) ed.putInt(KEY_THEME_MODE, root.getInt("themeMode").coerceIn(THEME_SYSTEM, THEME_LIGHT))
+            if (root.has("orientationMode")) ed.putInt(KEY_ORIENTATION_MODE, root.getInt("orientationMode").coerceIn(ORIENTATION_LANDSCAPE, ORIENTATION_SYSTEM))
+            if (root.has("splitPercent")) ed.putFloat(KEY_SPLIT_PERCENT, root.getDouble("splitPercent").toFloat().coerceIn(MIN_SPLIT_PERCENT, MAX_SPLIT_PERCENT))
             if (root.has("topAspectRatio")) ed.putString(KEY_TOP_ASPECT_RATIO, root.getString("topAspectRatio"))
             if (root.has("bottomAspectRatio")) ed.putString(KEY_BOTTOM_ASPECT_RATIO, root.getString("bottomAspectRatio"))
             if (root.has("touchControls")) ed.putBoolean(KEY_TOUCH_CONTROLS, root.getBoolean("touchControls"))
-            if (root.has("leftControlMode")) ed.putInt(KEY_LEFT_CONTROL_MODE, root.getInt("leftControlMode"))
-            if (root.has("rightControlMode")) ed.putInt(KEY_RIGHT_CONTROL_MODE, root.getInt("rightControlMode"))
+            if (root.has("leftControlMode")) ed.putInt(KEY_LEFT_CONTROL_MODE, root.getInt("leftControlMode").coerceIn(MODE_PRIMARY, MODE_BOTH))
+            if (root.has("rightControlMode")) ed.putInt(KEY_RIGHT_CONTROL_MODE, root.getInt("rightControlMode").coerceIn(MODE_PRIMARY, MODE_BOTH))
             if (root.has("topTouchForwarding")) ed.putBoolean(KEY_TOP_TOUCH_FORWARDING, root.getBoolean("topTouchForwarding"))
-            if (root.has("topSortMode")) ed.putInt(KEY_TOP_SORT_MODE, root.getInt("topSortMode"))
-            if (root.has("bottomSortMode")) ed.putInt(KEY_BOTTOM_SORT_MODE, root.getInt("bottomSortMode"))
+            if (root.has("topSortMode")) ed.putInt(KEY_TOP_SORT_MODE, root.getInt("topSortMode").coerceIn(SORT_AZ, SORT_RECENT))
+            if (root.has("bottomSortMode")) ed.putInt(KEY_BOTTOM_SORT_MODE, root.getInt("bottomSortMode").coerceIn(SORT_AZ, SORT_RECENT))
             if (root.has("showAllApps")) ed.putBoolean(KEY_SHOW_ALL_APPS, root.getBoolean("showAllApps"))
             if (root.has("showRecentRow")) ed.putBoolean(KEY_SHOW_RECENT_ROW, root.getBoolean("showRecentRow"))
             if (root.has("showHomeClock")) ed.putBoolean(KEY_SHOW_HOME_CLOCK, root.getBoolean("showHomeClock"))
@@ -477,12 +491,8 @@ class SimulatorPrefs(context: Context) {
             if (root.has("showL3R3")) ed.putBoolean(KEY_SHOW_L3_R3, root.getBoolean("showL3R3"))
             if (root.has("useKernelGamepad")) ed.putBoolean(KEY_USE_KERNEL_GAMEPAD, root.getBoolean("useKernelGamepad"))
             if (root.has("dpadFourWay")) ed.putBoolean(KEY_DPAD_FOUR_WAY, root.getBoolean("dpadFourWay"))
-            if (root.has("landscapeLayoutMode")) ed.putInt(KEY_LANDSCAPE_LAYOUT_MODE, root.getInt("landscapeLayoutMode"))
-            if (root.has("portraitLayoutMode")) ed.putInt(KEY_PORTRAIT_LAYOUT_MODE, root.getInt("portraitLayoutMode"))
-            if (root.has("landscapeShoulderLayout")) ed.putInt(KEY_LANDSCAPE_SHOULDER_LAYOUT, root.getInt("landscapeShoulderLayout"))
-            if (root.has("portraitShoulderLayout")) ed.putInt(KEY_PORTRAIT_SHOULDER_LAYOUT, root.getInt("portraitShoulderLayout"))
-            if (root.has("landscapeStackedOrder")) ed.putInt(KEY_LANDSCAPE_STACKED_ORDER, root.getInt("landscapeStackedOrder"))
-            if (root.has("portraitStackedOrder")) ed.putInt(KEY_PORTRAIT_STACKED_ORDER, root.getInt("portraitStackedOrder"))
+            if (root.has("landscapeLayoutMode")) ed.putInt(KEY_LANDSCAPE_LAYOUT_MODE, root.getInt("landscapeLayoutMode").coerceIn(LAYOUT_2_LAYER, LAYOUT_3_LAYER))
+            if (root.has("portraitLayoutMode")) ed.putInt(KEY_PORTRAIT_LAYOUT_MODE, root.getInt("portraitLayoutMode").coerceIn(LAYOUT_2_LAYER, LAYOUT_3_LAYER))
             if (root.has("autoCheckUpdates")) ed.putBoolean(KEY_AUTO_CHECK_UPDATES, root.getBoolean("autoCheckUpdates"))
             if (root.has("customLayoutLandscape")) ed.putString(KEY_CUSTOM_LAYOUT_LANDSCAPE, root.getString("customLayoutLandscape"))
             if (root.has("customLayoutPortrait")) ed.putString(KEY_CUSTOM_LAYOUT_PORTRAIT, root.getString("customLayoutPortrait"))
@@ -499,6 +509,7 @@ class SimulatorPrefs(context: Context) {
             if (root.has("dualScreenRemoved")) ed.putStringSet(KEY_DUAL_SCREEN_REMOVED, readSet(root.optJSONArray("dualScreenRemoved")))
 
             root.optJSONObject("folders")?.let { foldersObj ->
+                val oldFolders = prefs.getStringSet(KEY_FOLDERS, emptySet())?.toSet() ?: emptySet()
                 val names = mutableSetOf<String>()
                 val keys = foldersObj.keys()
                 while (keys.hasNext()) {
@@ -506,10 +517,14 @@ class SimulatorPrefs(context: Context) {
                     names.add(name)
                     ed.putStringSet(PREFIX_FOLDER_APPS + name, readSet(foldersObj.optJSONArray(name)))
                 }
+                for (stale in oldFolders - names) {
+                    ed.remove(PREFIX_FOLDER_APPS + stale)
+                }
                 ed.putStringSet(KEY_FOLDERS, names)
             }
 
             root.optJSONObject("appProfiles")?.let { profilesObj ->
+                val oldPkgs = prefs.getStringSet(KEY_PROFILE_PACKAGES, emptySet())?.toSet() ?: emptySet()
                 val pkgs = mutableSetOf<String>()
                 val keys = profilesObj.keys()
                 while (keys.hasNext()) {
@@ -518,6 +533,9 @@ class SimulatorPrefs(context: Context) {
                         pkgs.add(pkg)
                         ed.putString(PREFIX_APP_PROFILE + pkg, prof.toString())
                     }
+                }
+                for (stale in oldPkgs - pkgs) {
+                    ed.remove(PREFIX_APP_PROFILE + stale)
                 }
                 ed.putStringSet(KEY_PROFILE_PACKAGES, pkgs)
             }
@@ -559,30 +577,6 @@ class SimulatorPrefs(context: Context) {
 
     fun setPortraitLayoutMode(mode: Int) {
         prefs.edit().putInt(KEY_PORTRAIT_LAYOUT_MODE, mode).apply()
-    }
-
-    fun getLandscapeShoulderLayout(): Int = prefs.getInt(KEY_LANDSCAPE_SHOULDER_LAYOUT, SHOULDER_ADJACENT)
-
-    fun setLandscapeShoulderLayout(mode: Int) {
-        prefs.edit().putInt(KEY_LANDSCAPE_SHOULDER_LAYOUT, mode).apply()
-    }
-
-    fun getPortraitShoulderLayout(): Int = prefs.getInt(KEY_PORTRAIT_SHOULDER_LAYOUT, SHOULDER_ADJACENT)
-
-    fun setPortraitShoulderLayout(mode: Int) {
-        prefs.edit().putInt(KEY_PORTRAIT_SHOULDER_LAYOUT, mode).apply()
-    }
-
-    fun getLandscapeStackedOrder(): Int = prefs.getInt(KEY_LANDSCAPE_STACKED_ORDER, STACKED_ORDER_2_OVER_1)
-
-    fun setLandscapeStackedOrder(order: Int) {
-        prefs.edit().putInt(KEY_LANDSCAPE_STACKED_ORDER, order).apply()
-    }
-
-    fun getPortraitStackedOrder(): Int = prefs.getInt(KEY_PORTRAIT_STACKED_ORDER, STACKED_ORDER_2_OVER_1)
-
-    fun setPortraitStackedOrder(order: Int) {
-        prefs.edit().putInt(KEY_PORTRAIT_STACKED_ORDER, order).apply()
     }
 
     data class CustomItemLayout(
